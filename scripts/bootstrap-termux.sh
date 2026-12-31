@@ -136,6 +136,16 @@ if [ -n "${TERMUX_VERSION:-}" ]; then
 termux-wake-lock
 pgrep -x sshd >/dev/null 2>&1 || sshd
 cd "$REPO_ROOT"
+# Automatically bring the Dashboard onto the phone screen once Gateway (:8000) responds
+(
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if curl -fsS --max-time 2 http://127.0.0.1:8000/health >/dev/null 2>&1; then
+      am start -a android.intent.action.VIEW -d "http://localhost:8000" >/dev/null 2>&1 || true
+      break
+    fi
+    sleep 2
+  done
+) &
 exec bash "$REPO_ROOT/scripts/watchdog.sh" >> "$LOGS_DIR/boot.log" 2>&1
 EOF
   chmod +x "$HOME/.termux/boot/start-homelab.sh"

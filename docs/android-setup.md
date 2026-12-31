@@ -52,11 +52,17 @@ adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"
 adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"
 adb shell settings put global settings_enable_monitor_phantom_procs false
 
-# 2. Whitelist Termux & core homelab apps from Android Doze / App Standby
+# 2. Whitelist Termux & core homelab apps from Android Doze / App Standby + allow boot foreground launch
 adb shell dumpsys deviceidle whitelist +com.termux
 adb shell dumpsys deviceidle whitelist +com.termux.boot
 adb shell dumpsys deviceidle whitelist +com.termux.api
+adb shell dumpsys deviceidle whitelist +com.android.chrome
 adb shell dumpsys deviceidle whitelist +com.tailscale.ipn
+adb shell appops set com.termux RUN_ANY_IN_BACKGROUND allow
+adb shell appops set com.termux.boot RUN_ANY_IN_BACKGROUND allow
+adb shell appops set com.termux.api RUN_ANY_IN_BACKGROUND allow
+adb shell appops set com.termux SYSTEM_ALERT_WINDOW allow
+adb shell appops set com.termux.boot SYSTEM_ALERT_WINDOW allow
 
 # 3. Grant WRITE_SECURE_SETTINGS to Termux
 adb shell pm grant com.termux android.permission.WRITE_SECURE_SETTINGS
