@@ -281,6 +281,7 @@ DIRS["dashboard"]="$REPO_ROOT/services/dashboard"
 
 GO2RTC_LOG="$LOGS_DIR/go2rtc.log"
 GO2RTC_PID=""
+GO2RTC_CFG_HASH=""
 POWEROFF_ATTEMPTED=0
 
 rotate_log_if_needed() {
@@ -356,6 +357,18 @@ go2rtc_available() {
   command -v "$GO2RTC_BINARY" >/dev/null 2>&1 || [ -x "$GO2RTC_BINARY" ]
 }
 
+go2rtc_config_hash() {
+  if [ ! -f "$DATA_DIR/go2rtc.yaml" ]; then
+    printf ''
+    return
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$DATA_DIR/go2rtc.yaml" 2>/dev/null | awk '{print $1}'
+  else
+    "$PYTHON_BIN" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$DATA_DIR/go2rtc.yaml" 2>/dev/null || true
+  fi
+}
+
 start_go2rtc() {
   if [ ! -f "$DATA_DIR/go2rtc.yaml" ]; then
     return 0
@@ -364,6 +377,7 @@ start_go2rtc() {
     return 0
   fi
   rotate_log_if_needed "$GO2RTC_LOG"
+  GO2RTC_CFG_HASH="$(go2rtc_config_hash)"
   "$GO2RTC_BINARY" -c "$DATA_DIR/go2rtc.yaml" >> "$GO2RTC_LOG" 2>&1 &
   GO2RTC_PID=$!
   echo "[$(date -u +%FT%TZ)] Started go2rtc (pid=$GO2RTC_PID)" >> "$LOGS_DIR/watchdog.log"
@@ -375,12 +389,20 @@ stop_go2rtc() {
     echo "[$(date -u +%FT%TZ)] Stopped go2rtc (pid=$GO2RTC_PID)" >> "$LOGS_DIR/watchdog.log"
   fi
   GO2RTC_PID=""
+  GO2RTC_CFG_HASH=""
 }
 
 wait_for_go2rtc_config() {
   local tries=0
-  while [ ! -f "$DATA_DIR/go2rtc.yaml" ] && [ "$tries" -lt 25 ]; do
-    sleep 0.2
+  while [ "$tries" -lt 40 ]; do
+    if [ -f "$DATA_DIR/go2rtc.yaml" ] && command -v curl >/dev/null 2>&1; then
+      if curl -fsS --max-time 1 "http://127.0.0.1:${CCTV_BRIDGE_PORT}/health" >/dev/null 2>&1; then
+        return 0
+      fi
+    elif [ -f "$DATA_DIR/go2rtc.yaml" ] && [ "$tries" -ge 10 ]; then
+      return 0
+    fi
+    sleep 0.25
     tries=$((tries + 1))
   done
 }
@@ -568,6 +590,14 @@ supervise_go2rtc() {
   rotate_log_if_needed "$GO2RTC_LOG"
   if [ -z "$GO2RTC_PID" ] || ! kill -0 "$GO2RTC_PID" 2>/dev/null; then
     echo "[$(date -u +%FT%TZ)] go2rtc not running; starting..." >> "$LOGS_DIR/watchdog.log"
+    start_go2rtc
+    return 0
+  fi
+  local current_hash
+  current_hash="$(go2rtc_config_hash)"
+  if [ -n "$current_hash" ] && [ "$current_hash" != "$GO2RTC_CFG_HASH" ]; then
+    echo "[$(date -u +%FT%TZ)] go2rtc.yaml changed; reloading go2rtc..." >> "$LOGS_DIR/watchdog.log"
+    stop_go2rtc
     start_go2rtc
     return 0
   fi
