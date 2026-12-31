@@ -747,3 +747,29 @@ def test_built_pwa_bundle_exists_and_is_cdn_free():
     sw_text = (dist / "sw.js").read_text(encoding="utf-8")
     assert "/api/" in sw_text
     assert "caches" in sw_text
+
+
+def test_go2rtc_webrtc_signaling_allowed_readonly_while_config_mutation_blocked(tmp_path):
+    captured: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(f"{request.method} {request.url.path}")
+        if request.url.path == "/api/webrtc":
+            return httpx.Response(200, content=b"v=0\r\n", headers={"Content-Type": "application/sdp"})
+        return httpx.Response(200, json={"ok": True})
+
+    client, _ = make_client(tmp_path, transport=httpx.MockTransport(handler))
+
+    # Read-only LAN viewers must be able to complete go2rtc WebRTC SDP offer/answer without Bearer token.
+    sdp = client.post("/go2rtc/api/webrtc?src=front-door_sub", content=b"v=0\r\n")
+    assert sdp.status_code == 200
+    assert "POST /api/webrtc" in captured
+
+    # Mutating go2rtc admin/config routes still requires Bearer auth.
+    blocked = client.post("/go2rtc/api/config", json={"streams": {}})
+    assert blocked.status_code == 401
+    assert blocked.json()["error"]["code"] == "unauthorized"
+
+    allowed = client.post("/go2rtc/api/config", json={"streams": {}}, headers=AUTH)
+    assert allowed.status_code == 200
+

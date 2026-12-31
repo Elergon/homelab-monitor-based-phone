@@ -86,6 +86,23 @@ homelab-monitor-based-phone/
    ```
 3. Open `http://<a51-lan-ip>:8000` (or via **Tailscale**) from any phone, tablet, or desktop browser.
 
+### Local Development & Test Verification
+
+Run all isolated service tests plus the live 7-service end-to-end integration test (`tests/test_e2e_stack.py`):
+
+```sh
+# Run each isolated service test suite
+for svc in sys-monitor service-registry clock-service net-monitor cctv-bridge backup-sync home-hermes dashboard; do
+  (cd "services/$svc" && pytest -q)
+done
+
+# Run live 7-service end-to-end integration test (spawns all 7 services on local ports)
+pytest tests/test_e2e_stack.py -v
+
+# Start all 7 isolated services locally for development
+python3 scripts/dev-run.py
+```
+
 ---
 
 ## Security Model

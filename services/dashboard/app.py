@@ -39,6 +39,7 @@ SERVICE_NAME = "dashboard"
 SERVICE_VERSION = "1.0.0"
 PLACEHOLDER_TOKEN = "CHANGE_ME_GENERATE_32_BYTE_RANDOM_TOKEN"
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+READ_ONLY_SIGNALLING_PATHS = {"/go2rtc/api/webrtc"}
 PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 DEFAULT_DIST_DIR = SERVICE_DIR / "dist"
 DEFAULT_ALLOWLIST_PATH = HOME_HERMES_DIR / "tool-allowlist.json"
@@ -318,7 +319,11 @@ def install_security_middleware(app: FastAPI) -> None:
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
         settings: Settings = request.app.state.settings
-        if request.method.upper() in MUTATING_METHODS:
+        is_readonly_webrtc_signal = (
+            request.method.upper() == "POST"
+            and request.url.path in READ_ONLY_SIGNALLING_PATHS
+        )
+        if request.method.upper() in MUTATING_METHODS and not is_readonly_webrtc_signal:
             expected = (settings.api_bearer_token or "").strip()
             if not expected or expected == PLACEHOLDER_TOKEN:
                 if not settings.allow_insecure_dev_token:
@@ -772,8 +777,6 @@ def create_app(
                 return response
             if normalized not in SPA_ROUTES and "." in Path(normalized).name:
                 raise api_error(404, "not_found", "Static asset not found.")
-        elif normalized and normalized not in SPA_ROUTES:
-            raise api_error(404, "not_found", "Route not found.")
         index_path = base / "index.html"
         if not index_path.is_file():
             raise api_error(503, "dashboard_bundle_missing", "Dashboard PWA bundle is not built.")
