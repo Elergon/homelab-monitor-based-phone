@@ -117,6 +117,33 @@ body {
   }
 }
 
+/* Compact Sleep Layout rail for short landscape phone viewports (fits all 5 tabs + auth without clipping). */
+@media (orientation: landscape) and (max-height: 460px) {
+  .nav-rail {
+    gap: 3px;
+    padding: 6px 6px;
+  }
+
+  .nav-brand {
+    display: none;
+  }
+
+  .nav-item {
+    height: 42px;
+    gap: 2px;
+    padding: 3px 2px;
+    font-size: 9px;
+  }
+
+  .nav-auth {
+    padding: 4px 2px;
+  }
+
+  .main-area {
+    padding: 12px 16px 16px calc(76px + 16px);
+  }
+}
+
 @media (max-width: 500px) {
   .main-area {
     padding-left: 12px;
