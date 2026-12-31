@@ -151,10 +151,12 @@ def parse_dvrip_header(header: bytes) -> dict[str, Any]:
     magic, version, session_id, sequence, total, current, msg_id, length = HEADER_STRUCT.unpack_from(
         header, 0
     )
-    if magic != DVRIP_MAGIC:
+    # Real Xiongmai/Sofia cameras use head byte 0xFF and version byte 0x00 or 0x01
+    # (requests typically send 0xFF 0x00; responses from IPC firmware return 0xFF 0x01).
+    if magic[0] != 0xFF or magic[1] not in (0x00, 0x01):
         raise ValueError("invalid DVRIP magic")
     return {
-        "version": version,
+        "version": (magic[1] << 16) | version if version else magic[1],
         "session_id": session_id,
         "sequence": sequence,
         "total": total,
@@ -219,21 +221,93 @@ def build_file_query_payload(
     }
 
 
+def _extract_times_from_filename(file_path: str) -> tuple[str | None, str | None]:
+    """Extract Begin/End timestamps from standard Xiongmai SD paths when present."""
+    import re
+
+    m = re.search(r"(\d{4}-\d{2}-\d{2})/\d+/(\d{2})\.(\d{2})\.(\d{2})-(\d{2})\.(\d{2})\.(\d{2})", file_path)
+    if not m:
+        return None, None
+    day, sh, sm, ss, eh, em, es = m.groups()
+    return f"{day} {sh}:{sm}:{ss}", f"{day} {eh}:{em}:{es}"
+
+
 def build_playback_payload(
     config: CameraConfig,
     file_path: str,
     action: str = "DownloadStart",
     session_id_hex: str = "0x00000000",
 ) -> dict[str, Any]:
+    start_time, end_time = _extract_times_from_filename(file_path)
+    op: dict[str, Any] = {
+        "Action": action,
+        "FileName": file_path,
+        "Parameter": {
+            "FileName": file_path,
+            "IntelligentPlayBackEvent": "",
+            "IntelligentPlayBackSpeed": 0,
+            "PlayMode": "ByName",
+            "TransMode": "TCP",
+            "Value": 0,
+        },
+        "StreamType": "0x00000000",
+    }
+    if start_time and end_time:
+        op["StartTime"] = start_time
+        op["EndTime"] = end_time
     return {
         "Name": "OPPlayBack",
-        "OPPlayBack": {
-            "Action": action,
-            "FileName": file_path,
-            "StreamType": "0x00000000",
-        },
+        "OPPlayBack": op,
         "SessionID": session_id_hex,
     }
+
+
+def demux_xiongmai_media(data: bytes) -> tuple[bytes, str, bool]:
+    """Extract raw Annex-B H.264/HEVC elementary stream from Xiongmai Sofia packets.
+
+    Returns (elementary_bytes, codec_name, was_xiongmai_container).
+    """
+    if b"\x00\x00\x01\xfc" not in data and b"\x00\x00\x01\xfd" not in data:
+        return data, "h264", False
+    out = bytearray()
+    codec = "h264"
+    i = 0
+    n = len(data)
+    while i + 8 <= n:
+        if data[i : i + 3] != b"\x00\x00\x01":
+            idx = data.find(b"\x00\x00\x01", i + 1)
+            if idx < 0:
+                break
+            i = idx
+            continue
+        tag = data[i + 3]
+        if tag == 0xFC:  # Video I-frame (16-byte Sofia header)
+            if i + 16 > n:
+                break
+            vtype = data[i + 4] & 0x0F
+            codec = "hevc" if vtype == 3 else "h264"
+            plen = struct.unpack_from("<I", data, i + 12)[0]
+            end = min(n, i + 16 + plen)
+            out.extend(data[i + 16 : end])
+            i = end
+        elif tag == 0xFD:  # Video P-frame (8-byte Sofia header)
+            plen = struct.unpack_from("<I", data, i + 4)[0]
+            end = min(n, i + 8 + plen)
+            out.extend(data[i + 8 : end])
+            i = end
+        elif tag in (0xFA, 0xF9):  # Audio or Info packet (8-byte header, uint16 len at +6)
+            plen = struct.unpack_from("<H", data, i + 6)[0]
+            i = min(n, i + 8 + plen)
+        elif tag == 0xF8:  # Extra/metadata packet (16-byte header, uint32 len at +12)
+            if i + 16 > n:
+                break
+            plen = struct.unpack_from("<I", data, i + 12)[0]
+            i = min(n, i + 16 + plen)
+        else:
+            i += 4
+    if not out:
+        return data, "h264", False
+    return bytes(out), codec, True
 
 
 def encode_clip_id(file_path: str) -> str:
@@ -703,50 +777,21 @@ class XiongmaiDvripAdapter(CameraAdapter):
 
     async def _download_playback(self, file_path: str) -> bytes:
         deadline = time.monotonic() + _PLAYBACK_MAX_SECONDS
-        writer = None
+        ctrl_writer = None
+        data_writer = None
+        data = bytearray()
         try:
+            # 1. Open control socket and authenticate (MUST stay open during download!)
             remaining = max(0.1, deadline - time.monotonic())
-            reader, writer = await asyncio.wait_for(
+            ctrl_reader, ctrl_writer = await asyncio.wait_for(
                 asyncio.open_connection(self.config.host, self.config.dvrip_port),
                 timeout=min(self.timeout, remaining),
             )
             _login_frame, _login_resp, session_hex, session_id = await self._login_control(
-                reader, writer
+                ctrl_reader, ctrl_writer
             )
-            writer.write(
-                build_dvrip_frame(
-                    build_playback_payload(self.config, file_path, "DownloadStart", session_hex),
-                    msg_id=PLAYBACK_MESSAGE_ID,
-                    session_id=session_id,
-                    sequence=1,
-                )
-            )
-            await writer.drain()
-            remaining = max(0.1, deadline - time.monotonic())
-            start_frame = await asyncio.wait_for(
-                read_dvrip_frame(reader), timeout=min(self.timeout, remaining)
-            )
-            start_resp = start_frame.get("json")
-            if not isinstance(start_resp, dict):
-                start_resp = {}
-            start_ret = _as_int(start_resp.get("Ret"))
-            if start_ret is not None and start_ret != 100:
-                raise AdapterUnavailableError(f"DVRIP playback rejected (Ret={start_ret})")
-        except AdapterUnavailableError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise AdapterUnavailableError("DVRIP playback unavailable") from exc
-        finally:
-            if writer is not None:
-                try:
-                    writer.close()
-                    await writer.wait_closed()
-                except Exception:  # noqa: BLE001
-                    pass
 
-        data = bytearray()
-        data_writer = None
-        try:
+            # 2. Open data socket and send Claim using the active session_id
             remaining = max(0.1, deadline - time.monotonic())
             data_reader, data_writer = await asyncio.wait_for(
                 asyncio.open_connection(self.config.host, self.config.dvrip_port),
@@ -757,15 +802,38 @@ class XiongmaiDvripAdapter(CameraAdapter):
                     build_playback_payload(self.config, file_path, "Claim", session_hex),
                     msg_id=PLAYBACK_CLAIM_ID,
                     session_id=session_id,
-                    sequence=2,
+                    sequence=0,
                 )
             )
             await data_writer.drain()
+
+            # 3. Send DownloadStart on the control socket while data socket is claimed
+            ctrl_writer.write(
+                build_dvrip_frame(
+                    build_playback_payload(self.config, file_path, "DownloadStart", session_hex),
+                    msg_id=PLAYBACK_MESSAGE_ID,
+                    session_id=session_id,
+                    sequence=1,
+                )
+            )
+            await ctrl_writer.drain()
+            remaining = max(0.1, deadline - time.monotonic())
+            start_frame = await asyncio.wait_for(
+                read_dvrip_frame(ctrl_reader), timeout=min(self.timeout, remaining)
+            )
+            start_resp = start_frame.get("json")
+            if not isinstance(start_resp, dict):
+                start_resp = {}
+            start_ret = _as_int(start_resp.get("Ret"))
+            if start_ret is not None and start_ret != 100:
+                raise AdapterUnavailableError(f"DVRIP playback rejected (Ret={start_ret})")
+
+            # 4. Stream binary playback frames (msg_id=1426) from the data socket
             while len(data) < _PLAYBACK_MAX_BYTES and time.monotonic() < deadline:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                read_timeout = min(remaining, 2.0 if data else self.timeout)
+                read_timeout = min(remaining, 1.5 if data else self.timeout)
                 try:
                     frame = await asyncio.wait_for(
                         read_dvrip_frame(data_reader), timeout=max(0.05, read_timeout)
@@ -793,41 +861,50 @@ class XiongmaiDvripAdapter(CameraAdapter):
         except Exception as exc:  # noqa: BLE001
             raise AdapterUnavailableError("DVRIP playback unavailable") from exc
         finally:
-            if data_writer is not None:
-                try:
-                    data_writer.close()
-                    await data_writer.wait_closed()
-                except Exception:  # noqa: BLE001
-                    pass
+            for writer in (data_writer, ctrl_writer):
+                if writer is not None:
+                    try:
+                        writer.close()
+                        await writer.wait_closed()
+                    except Exception:  # noqa: BLE001
+                        pass
         if not data:
             raise AdapterUnavailableError("DVRIP playback returned no video data")
         return bytes(data)
 
     async def _remux_to_mp4(self, raw: bytes) -> bytes:
+        es, codec, _was_container = demux_xiongmai_media(raw)
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
-            return raw
+            return es
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-f",
+            codec,
+            "-i",
+            "pipe:0",
+            "-c",
+            "copy",
+        ]
+        if codec == "hevc":
+            cmd.extend(["-tag:v", "hvc1"])
+        cmd.extend([
+            "-movflags",
+            "frag_keyframe+empty_moov+faststart",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ])
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
-                ffmpeg,
-                "-y",
-                "-f",
-                "h264",
-                "-i",
-                "pipe:0",
-                "-c",
-                "copy",
-                "-movflags",
-                "frag_keyframe+empty_moov+faststart",
-                "-f",
-                "mp4",
-                "pipe:1",
+                *cmd,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _stderr = await asyncio.wait_for(proc.communicate(raw), timeout=15.0)
+            stdout, _stderr = await asyncio.wait_for(proc.communicate(es), timeout=15.0)
             if proc.returncode == 0 and stdout:
                 return stdout
         except Exception:  # noqa: BLE001
@@ -840,7 +917,7 @@ class XiongmaiDvripAdapter(CameraAdapter):
                     await proc.wait()
                 except Exception:  # noqa: BLE001
                     pass
-        return raw
+        return es
 
     async def stream_recording(self, clip_id: str) -> bytes:
         try:
@@ -877,6 +954,7 @@ class XiongmaiDvripAdapter(CameraAdapter):
                     auth_status = f"error_{auth_ret}"
                 device_type = str(
                     response.get("DeviceType")
+                    or response.get("DeviceType ")
                     or response.get("Type")
                     or response.get("DeviceModel")
                     or response.get("Device")
