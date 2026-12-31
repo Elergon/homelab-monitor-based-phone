@@ -1,0 +1,96 @@
+# Pocket Homelab (`homelab-monitor-based-phone`)
+
+A local-first, 24/7 single-phone homelab command center built to run natively in **Termux** on a dedicated **Samsung Galaxy A51 (SM-A515F)** — monitoring hosts and services, streaming local IP cameras over LAN in `<5s`, managing screen-off alarms and timers, tracking ISP reliability, syncing portable backups, and exposing clean **Hermes-ready OpenAPI 3.1** endpoints.
+
+> **Privacy & Repo Hygiene:** This repository is strictly free of credentials, Wi-Fi passwords, API keys, camera logins, private keys, and personal author metadata. Real hardware specifications are documented openly so anyone can replicate the setup on a spare Android phone.
+
+---
+
+## Real Hardware Topology
+
+This project is designed around a real, daily-operated phone-first homelab:
+
+| Device | Role ([GLOSSARY.md](./GLOSSARY.md)) | Real Hardware Specs & Constraints | Power Profile |
+| :--- | :--- | :--- | :--- |
+| **Samsung Galaxy A51 (`SM-A515F`)** | **Primary Host** | Exynos 9611, **8 GB LPDDR4X RAM** (`RAM Plus OFF`), **128 GB UFS 2.1 ROM**, hard case kept on, raw Wi-Fi + cool 5W–10W charger (`Protect battery 85%`) | **24/7 Always-On** (sole 24/7 host) |
+| **Linux Mint Media Laptop** | **Intermittent Host** | Intel Celeron N3710, 4 GB RAM, 500 GB internal HDD + 750 GB external HDD (Samba, Immich, Syncthing, Docker apps) | Intermittent (`~17:00–00:00`) — offline is normal |
+| **Main PC** | **Worker Host** | Intel Xeon E3-1231 v3, 32 GB DDR3, dual monitors | Intermittent (`~12:00–20:30`), optional tucked-away **WoL** |
+| **Samsung Note 20 & Tablet** | **Client**s | Daily phone & study/teaching tablet accessing the **Dashboard** via LAN `0.0.0.0` or **Tailscale** | On-demand browsers |
+
+---
+
+## Architecture Overview
+
+Every capability runs as an isolated **Service** under `services/` (no Docker daemon on unrooted Android; zero SELinux-blocked netlink calls per [ADR-0004](./docs/adr/0004-monorepo-isolated-services-no-netlink.md)) behind a single static PWA & reverse-proxy gateway on `0.0.0.0:8000`.
+
+```text
+homelab-monitor-based-phone/
+├── details.md                      # Master architecture & implementation specification
+├── GLOSSARY.md                     # Canonical domain vocabulary
+├── docs/
+│   ├── adr/                        # Architectural Decision Records (0001–0005)
+│   ├── api-contract.md             # Locked ports, routes, auth & Hermes-ready schema contract
+│   └── android-setup.md            # Samsung Galaxy A51 One UI, Termux:Boot & ADB runbook
+├── prompts/
+│   └── cctv-setup-guide.md         # Reusable prompt so users can adapt any IP camera brand
+├── scripts/
+│   ├── bootstrap-termux.sh         # Installs Termux deps, prepares $DATA_DIR, builds PWA
+│   ├── watchdog.sh                 # Self-healing service supervisor + Termux:Boot entry
+│   └── pre-commit-secret-check.sh  # Blocks secrets, APKs, keys & personal emails in Git
+└── services/
+    ├── dashboard/                  # Obsidian-dark offline 5-page PWA + FastAPI API Gateway (:8000)
+    ├── sys-monitor/                # A51 telemetry, Thermal Guard, Cache Quota, Screen Timeout (:8001)
+    ├── service-registry/           # Dynamic Big Service / External Service registry + Probes (:8002)
+    ├── clock-service/              # Canonical UTC Clock Alarms, Timers, Stopwatch + screen-off audio (:8003)
+    ├── net-monitor/                # Home Wi-Fi QR, Connectivity Blackbox, non-netlink LAN Sweep, WoL (:8004)
+    ├── cctv-bridge/                # Pluggable CameraAdapter + go2rtc Sub-Stream + SD Timeline (:8005)
+    ├── backup-sync/                # Portable Snapshot builder + inactive-by-default 2-way sync (:8006)
+    └── home-hermes/                # Hermes-ready OpenAPI 3.1 contract, tool allowlist & setup guide
+```
+
+---
+
+## Key Capabilities
+
+- **Skylight / Burrow Obsidian-Dark Dashboard (`services/dashboard`)**: 100% offline-bundled React + Vite + Tailwind PWA with **Sleep Layout** (horizontal docked phone primary) + automatic portrait/desktop reflow, OLED burn-in pixel shift, HTTP-safe clipboard fallback, and 5 uncluttered full-screen pages (`Home`, `CCTV`, `Clock & Alarms`, `Services & Network`, `Phone & Settings`).
+- **Hermes-Ready APIs (Bring Your Own Agent)**: Hermes itself is intentionally not auto-installed so you can learn and wire your own **Home Agent** cleanly. Every **Service** exposes strict OpenAPI 3.1 endpoints, unified at `/api/agent/openapi.json` and `/api/agent/tools` with an explicit read/scoped-write allowlist and Bearer-token write protection.
+- **Pluggable Local LAN CCTV Bridge (`services/cctv-bridge`)**: Pre-warms low-bitrate **Sub-Stream** via native ARM64 `go2rtc` (`~25–45 MB` RAM, zero transcoding) with fast weak-Wi-Fi reconnect and on-demand SD-card **Recording Timeline** (`python-dvr` / Xiongmai DVRIP reference adapter) without modifying any proprietary camera app.
+- **Backend-Canonical Clock & Alarms (`services/clock-service`)**: Atomic SQLite WAL persistence with absolute UTC expiration timestamps so **Clock Alarm**s and **Timer**s survive process restarts and ring reliably via Termux audio + high-priority notifications even with the screen off.
+- **Non-Netlink Network Monitor (`services/net-monitor`)**: Complies with Android 11–13+ SELinux restrictions (never invokes `ip addr`, `ip neigh`, or `/proc/net/arp`), combining UDP route IP lookup, active **LAN Sweep**, **Connectivity Blackbox** ISP outage tracking, on-demand speedtest, Home Wi-Fi QR, and tucked-away Main PC **WoL**.
+- **Thermal Guard & Cache Watchdog (`services/sys-monitor`)**: Monitors Galaxy A51 battery temperature inside its hard case (`40°C` warn / `43°C` critical), enforces per-service **Cache Quota**s, and directly controls Android **Screen Timeout** + 1-tap `+10 min` **Keep Awake Window** via ADB `WRITE_SECURE_SETTINGS`.
+- **Portable Backups (`services/backup-sync`)**: Starts inactive by default until configured in `Phone & Settings`, with editable presets for **Main PC** (`-1h` safety offset) and **Linux Mint Media Laptop** (`+1h` offset + hourly dashboard state snapshots) and 2-way **Home Agent** schedule sync endpoints.
+
+---
+
+## Documentation
+
+- [Master Architecture & Spec (`details.md`)](./details.md)
+- [Canonical Domain Glossary (`GLOSSARY.md`)](./GLOSSARY.md)
+- [Architectural Decision Records (`docs/adr/`)](./docs/adr/)
+- [Galaxy A51 & Termux Setup Runbook (`docs/android-setup.md`)](./docs/android-setup.md)
+- [Bring-Your-Own-Camera Guide (`prompts/cctv-setup-guide.md`)](./prompts/cctv-setup-guide.md)
+- [Hermes-Ready API Guide (`services/home-hermes/README.md`)](./services/home-hermes/README.md)
+
+---
+
+## Quick Start
+
+1. Copy `.env.example` to `.env` and fill in your local private values (`.env` is gitignored):
+   ```sh
+   cp .env.example .env
+   ```
+2. On Samsung Galaxy A51 (Termux), run the bootstrap & watchdog scripts:
+   ```sh
+   bash scripts/bootstrap-termux.sh
+   bash scripts/watchdog.sh
+   ```
+3. Open `http://<a51-lan-ip>:8000` (or via **Tailscale**) from any phone, tablet, or desktop browser.
+
+---
+
+## Security Model
+
+- Read-only `GET` telemetry/status routes are accessible on your trusted LAN/Tailscale network.
+- Every mutating `POST` / `PUT` / `PATCH` / `DELETE` route requires `Authorization: Bearer <API_BEARER_TOKEN>`.
+- All `/api/*` responses include `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- `scripts/pre-commit-secret-check.sh` blocks credentials, API keys, APKs, and personal emails before they can enter Git history.

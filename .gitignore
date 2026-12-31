@@ -1,0 +1,60 @@
+# Secrets & local runtime state (NEVER commit)
+.env
+.env.*
+!.env.example
+data/
+logs/
+caches/
+snapshots/
+
+# Local reverse-engineering / Android binaries (explicitly excluded from Git)
+APK Extractor/
+*.apk
+*.aab
+*.dex
+*.jks
+*.keystore
+
+# Private keys & certificates
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Local scratch & session handoff tracking
+.scratch/
+handoff_list.txt
+handoff_lists.txt
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# SQLite runtime databases
+*.db
+*.db-wal
+*.db-shm
+
+# Node / Dashboard build output
+node_modules/
+services/dashboard/dist/
+services/dashboard/.vite/
+npm-debug.log*
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
