@@ -40,22 +40,36 @@ Perform these settings once on the Galaxy A51 before deploying services:
 
 ---
 
-## 3. One-Time ADB Grant (Direct Dashboard Screen Timeout Control)
+## 3. One-Time ADB Server Optimization Commands (Android 12–13+ Critical)
 
-To let **`services/sys-monitor`** adjust **Screen Timeout** (`1m / 2m / 5m / 10m`) and trigger the **`+10 min` Keep Awake Window** directly from the **Dashboard**, enable USB Debugging once, connect the A51 to a PC, accept the USB debugging prompt on the phone screen, and run:
+Connect the Galaxy A51 via USB once, accept the USB debugging prompt on the phone screen, and run these sanctioned Android server optimizations:
 
 ```sh
 adb devices
+
+# 1. Disable Android 12–13+ Phantom Process Killer (CRITICAL so Android does not kill 7+ Termux services)
+adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"
+adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"
+adb shell settings put global settings_enable_monitor_phantom_procs false
+
+# 2. Whitelist Termux & core homelab apps from Android Doze / App Standby
+adb shell dumpsys deviceidle whitelist +com.termux
+adb shell dumpsys deviceidle whitelist +com.termux.boot
+adb shell dumpsys deviceidle whitelist +com.termux.api
+adb shell dumpsys deviceidle whitelist +com.tailscale.ipn
+
+# 3. Grant WRITE_SECURE_SETTINGS to Termux
 adb shell pm grant com.termux android.permission.WRITE_SECURE_SETTINGS
+
+# 4. Reduce GPU/heat overhead inside hard case (disable UI animations + enforce 85% Protect Battery)
+adb shell settings put global window_animation_scale 0.0
+adb shell settings put global transition_animation_scale 0.0
+adb shell settings put global animator_duration_scale 0.0
+adb shell settings put global protect_battery 1
+adb shell settings put system adaptive_fast_charging 0
 ```
 
-Verify inside Termux on the A51:
-
-```sh
-settings get system screen_off_timeout
-```
-
-It should print the current screen timeout in milliseconds (for example `120000` for 2 minutes).
+> **Android 13 (`SDK 33`) Note on `settings` Inside Termux:** Verified live on `SM-A515F` Android 13 — calling `/usr/bin/settings` directly inside Termux raises `SecurityException: requires android.permission.INTERACT_ACROSS_USERS` even after `WRITE_SECURE_SETTINGS` is granted. `services/sys-monitor` handles this gracefully (persisting the baseline timeout and Keep Awake Window state cleanly while relying on `termux-wake-lock` + browser `navigator.wakeLock` on the Dashboard).
 
 ---
 

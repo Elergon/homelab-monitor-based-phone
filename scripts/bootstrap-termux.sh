@@ -14,11 +14,35 @@ if [ ! -f ".env" ]; then
   echo "Created .env from .env.example. Edit .env to set API_BEARER_TOKEN and local targets before production use."
 fi
 
-# Safe .env sourcing (ignores comments & empty lines)
-set -a
-# shellcheck disable=SC1091
-source .env
-set +a
+load_env_file() {
+  local env_file="$1"
+  [ -f "$env_file" ] || return 0
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    raw_line="${raw_line%$'\r'}"
+    case "$raw_line" in
+      ''|'#'*) continue ;;
+    esac
+    case "$raw_line" in
+      *=*)
+        local key="${raw_line%%=*}"
+        local val="${raw_line#*=}"
+        key="$(printf '%s' "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        val="$(printf '%s' "$val" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        if [ "${#val}" -ge 2 ]; then
+          case "$val" in
+            \"*\") val="${val#\"}"; val="${val%\"}" ;;
+            \'*\') val="${val#\'}"; val="${val%\'}" ;;
+          esac
+        fi
+        if printf '%s' "$key" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$'; then
+          export "$key=$val"
+        fi
+        ;;
+    esac
+  done < "$env_file"
+}
+
+load_env_file "$REPO_ROOT/.env"
 
 DATA_DIR="${DATA_DIR:-$REPO_ROOT/data}"
 LOGS_DIR="${LOGS_DIR:-$REPO_ROOT/logs}"
@@ -30,18 +54,50 @@ mkdir -p "$DATA_DIR" "$DATA_DIR/snapshots" "$LOGS_DIR" "$CACHE_DIR/cctv" "$CACHE
 echo "[3/7] Installing Termux base packages (when running inside Termux)..."
 if [ -n "${TERMUX_VERSION:-}" ] && command -v pkg >/dev/null 2>&1; then
   pkg update -y
-  pkg install -y python nodejs-lts nmap curl git openssl-tool termux-api sqlite rsync || true
+  pkg install -y python nodejs-lts nmap curl git openssl-tool termux-api sqlite rsync jq tmux openssh || true
 else
   echo "Non-Termux shell detected — skipping pkg install."
 fi
 
 echo "[4/7] Setting up Python virtual environment & isolated service dependencies..."
 if [ ! -d ".venv" ]; then
-  python3 -m venv .venv
+  python3 -m venv --system-site-packages .venv
 fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
-python3 -m pip install --upgrade pip >/dev/null 2>&1 || true
+python3 -m pip install --upgrade pip wheel setuptools >/dev/null 2>&1 || true
+
+# On Termux ARM64 (e.g. Python 3.14 aarch64-linux-android), PyPI may lack a prebuilt pydantic-core
+# wheel and pip's isolated maturin build fails. Build once using Termux's native rust + maturin,
+# cache the wheel in ~/.cache/wheels/, and reclaim ~640 MB of compiler packages afterwards.
+if [ -n "${TERMUX_VERSION:-}" ] && ! python3 -c "import pydantic_core" >/dev/null 2>&1; then
+  WHEEL_CACHE="$HOME/.cache/wheels"
+  mkdir -p "$WHEEL_CACHE"
+  if ls "$WHEEL_CACHE"/pydantic_core-*.whl >/dev/null 2>&1; then
+    echo "  Installing cached pydantic-core wheel from $WHEEL_CACHE..."
+    pip install "$WHEEL_CACHE"/pydantic_core-*.whl
+  else
+    echo "  Building pydantic-core wheel for Termux ARM64 (capped at 3 jobs for thermal safety)..."
+    pkg install -y rust maturin binutils
+    BUILD_DIR="$HOME/.cache/pydantic-core-build"
+    rm -rf "$BUILD_DIR"
+    mkdir -p "$BUILD_DIR"
+    SDIST_URL="$(curl -fsSL https://pypi.org/pypi/pydantic-core/2.50.5/json | jq -r '.urls[] | select(.packagetype=="sdist") | .url' | head -n 1)"
+    curl -fsSL "$SDIST_URL" -o "$BUILD_DIR/pydantic_core.tar.gz"
+    tar -xzf "$BUILD_DIR/pydantic_core.tar.gz" -C "$BUILD_DIR"
+    SRC_DIR="$(find "$BUILD_DIR" -maxdepth 1 -type d -name 'pydantic_core-*' | head -n 1)"
+    (
+      cd "$SRC_DIR"
+      CARGO_BUILD_JOBS=3 ANDROID_API_LEVEL=24 RUSTFLAGS="-C target-feature=-crt-static" \
+        maturin build --release --interpreter "$REPO_ROOT/.venv/bin/python" --out "$WHEEL_CACHE"
+    )
+    pip install "$WHEEL_CACHE"/pydantic_core-*.whl
+    rm -rf "$BUILD_DIR" "$HOME/.cargo"
+    pkg uninstall -y rust maturin || true
+    apt-get autoremove -y || true
+    apt-get clean || true
+  fi
+fi
 
 for req in services/*/requirements.txt; do
   if [ -f "$req" ]; then
@@ -78,6 +134,7 @@ if [ -n "${TERMUX_VERSION:-}" ]; then
   cat > "$HOME/.termux/boot/start-homelab.sh" <<EOF
 #!/data/data/com.termux/files/usr/bin/sh
 termux-wake-lock
+pgrep -x sshd >/dev/null 2>&1 || sshd
 cd "$REPO_ROOT"
 exec bash "$REPO_ROOT/scripts/watchdog.sh" >> "$LOGS_DIR/boot.log" 2>&1
 EOF

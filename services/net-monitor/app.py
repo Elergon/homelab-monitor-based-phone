@@ -503,30 +503,30 @@ def create_app(
         background_enabled = bool(background_tasks)
 
     async def _blackbox_loop() -> None:
+        await asyncio.sleep(1.0)
         while True:
-            await asyncio.sleep(max(1.0, float(cfg.wan_ping_interval_seconds)))
             try:
                 await blackbox.collect_once()
             except Exception:  # noqa: BLE001
                 pass
+            await asyncio.sleep(max(1.0, float(cfg.wan_ping_interval_seconds)))
 
     async def _lan_sweep_loop() -> None:
+        await asyncio.sleep(3.0)
         while True:
-            await asyncio.sleep(max(1.0, float(cfg.lan_sweep_interval_seconds)))
             try:
-                if await _is_thermal_shedding():
-                    continue
-                lan_ip = await _resolve_lan_ip()
-                subnet = derive_subnet(lan_ip, cfg.lan_sweep_subnet)
-                if not subnet:
-                    continue
-                moment = float(clock())
-                result = await _maybe_await(sweep_runner(subnet, moment))
-                if isinstance(result, dict):
-                    result.setdefault("scanned_at_epoch", moment)
-                    network_store.insert_lan_sweep(result)
+                if not await _is_thermal_shedding():
+                    lan_ip = await _resolve_lan_ip()
+                    subnet = derive_subnet(lan_ip, cfg.lan_sweep_subnet)
+                    if subnet:
+                        moment = float(clock())
+                        result = await _maybe_await(sweep_runner(subnet, moment))
+                        if isinstance(result, dict):
+                            result.setdefault("scanned_at_epoch", moment)
+                            network_store.insert_lan_sweep(result)
             except Exception:  # noqa: BLE001
                 pass
+            await asyncio.sleep(max(1.0, float(cfg.lan_sweep_interval_seconds)))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

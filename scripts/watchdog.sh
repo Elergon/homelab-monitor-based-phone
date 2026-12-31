@@ -8,12 +8,35 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-if [ -f ".env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  source .env
-  set +a
-fi
+load_env_file() {
+  local env_file="$1"
+  [ -f "$env_file" ] || return 0
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    raw_line="${raw_line%$'\r'}"
+    case "$raw_line" in
+      ''|'#'*) continue ;;
+    esac
+    case "$raw_line" in
+      *=*)
+        local key="${raw_line%%=*}"
+        local val="${raw_line#*=}"
+        key="$(printf '%s' "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        val="$(printf '%s' "$val" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        if [ "${#val}" -ge 2 ]; then
+          case "$val" in
+            \"*\") val="${val#\"}"; val="${val%\"}" ;;
+            \'*\') val="${val#\'}"; val="${val%\'}" ;;
+          esac
+        fi
+        if printf '%s' "$key" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$'; then
+          export "$key=$val"
+        fi
+        ;;
+    esac
+  done < "$env_file"
+}
+
+load_env_file "$REPO_ROOT/.env"
 
 DATA_DIR="${DATA_DIR:-$REPO_ROOT/data}"
 LOGS_DIR="${LOGS_DIR:-$REPO_ROOT/logs}"
