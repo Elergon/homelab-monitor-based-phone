@@ -134,7 +134,7 @@ export function ServicesNetworkPage() {
       const dataUrl = await QRCode.toDataURL(service.open_url, {
         width: 260,
         margin: 1,
-        color: { dark: '#07090D', light: '#FFFFFF' },
+        color: { dark: '#08090b', light: '#ffffff' },
       });
       setQrModal({ title: `${service.name} QR`, subtitle: service.open_url, dataUrl });
     } catch {

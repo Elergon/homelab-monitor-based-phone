@@ -8,9 +8,10 @@ import os
 import sqlite3
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -721,3 +722,50 @@ def test_alarm_due_key_repeat_day_guard():
     assert alarm_due_key(repeating, tuesday + 1, tz) is None
     # Ringing alarms never re-fire.
     assert alarm_due_key({**repeating, "ringing": True}, monday_7 + 1, tz) is None
+
+
+def test_timezone_auto_detects_getprop_and_tz_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
+    calls: list[tuple[list[str], float]] = []
+
+    def fake_runner(cmd, timeout=5.0):
+        calls.append((list(cmd), timeout))
+        if cmd[:2] == ["getprop", "persist.sys.timezone"]:
+            return SimpleNamespace(returncode=0, stdout="Asia/Jakarta\n")
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr("scheduler.run_command", fake_runner)
+    settings = app_module.Settings.from_env(
+        {"TIMEZONE": "auto", "DATA_DIR": str(tmp_path / "data")}
+    )
+    assert settings.timezone == "Asia/Jakarta"
+    resolved = resolve_timezone("auto")
+    assert resolved.utcoffset(datetime(2026, 1, 1)) == timedelta(hours=7)
+    assert calls
+    assert calls[0][0] == ["getprop", "persist.sys.timezone"]
+    assert calls[0][1] == 1.5
+
+    # Empty / unset TIMEZONE also auto-detects.
+    assert app_module.Settings.from_env({"TIMEZONE": ""}).timezone == "Asia/Jakarta"
+    assert app_module.Settings.from_env({}).timezone == "Asia/Jakarta"
+
+    # TZ env takes precedence over getprop.
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    assert app_module.Settings.from_env({"TIMEZONE": "auto"}).timezone == "Europe/Berlin"
+    monkeypatch.delenv("TZ", raising=False)
+
+    # Explicit TIMEZONE values remain unchanged.
+    assert app_module.Settings.from_env({"TIMEZONE": "UTC"}).timezone == "UTC"
+    assert app_module.Settings.from_env({"TIMEZONE": "Asia/Jakarta"}).timezone == "Asia/Jakarta"
+    assert resolve_timezone("UTC") == timezone.utc
+
+
+def test_timezone_auto_falls_back_to_utc_when_getprop_unavailable(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
+
+    def broken_runner(cmd, timeout=5.0):
+        raise FileNotFoundError("getprop missing")
+
+    monkeypatch.setattr("scheduler.run_command", broken_runner)
+    assert app_module.Settings.from_env({"TIMEZONE": "auto"}).timezone == "UTC"
+    assert resolve_timezone("auto") == timezone.utc

@@ -143,11 +143,11 @@ def test_tool_allowlist_structure_and_learning_kit_files():
         "external_unallowlisted_http",
     ]
     tools = allowlist["tools"]
-    assert len(tools) == 42
+    assert len(tools) == 48
     operation_ids = [tool["operation_id"] for tool in tools]
-    assert len(set(operation_ids)) == 42
-    assert sum(1 for tool in tools if tool["access"] == "read") == 21
-    assert sum(1 for tool in tools if tool["access"] == "write") == 21
+    assert len(set(operation_ids)) == 48
+    assert sum(1 for tool in tools if tool["access"] == "read") == 23
+    assert sum(1 for tool in tools if tool["access"] == "write") == 25
     for tool in tools:
         assert set(tool) == {"operation_id", "method", "path", "service", "access", "description"}
         assert tool["service"] in SERVICES
@@ -236,7 +236,7 @@ def test_backend_services_expose_extra_non_allowlisted_endpoints(loaded_apps):
 def test_every_write_tool_requires_bearer_auth(loaded_apps):
     allowlist = load_allowlist(ALLOWLIST_PATH)
     write_tools = [tool for tool in allowlist["tools"] if tool["access"] == "write"]
-    assert len(write_tools) == 21
+    assert len(write_tools) == 25
     clients = {name: TestClient(app) for name, app in loaded_apps.items()}
     for tool in write_tools:
         client = clients[tool["service"]]
@@ -260,7 +260,7 @@ def test_every_write_tool_requires_bearer_auth(loaded_apps):
 def test_every_read_tool_is_open_without_bearer_token(loaded_apps):
     allowlist = load_allowlist(ALLOWLIST_PATH)
     read_tools = [tool for tool in allowlist["tools"] if tool["access"] == "read"]
-    assert len(read_tools) == 21
+    assert len(read_tools) == 23
     clients = {name: TestClient(app) for name, app in loaded_apps.items()}
     for tool in read_tools:
         client = clients[tool["service"]]
@@ -286,10 +286,10 @@ def test_openapi_aggregator_builds_filtered_hermes_document(loaded_apps):
     assert doc["components"]["securitySchemes"]["BearerAuth"]["scheme"] == "bearer"
     policy = doc["x-home-agent-policy"]
     assert policy["schema_version"] == "1.0.0"
-    assert policy["tool_count"] == 42
+    assert policy["tool_count"] == 48
     assert policy["forbidden_capabilities"] == allowlist["forbidden_capabilities"]
-    assert len(policy["read_tools"]) == 21
-    assert len(policy["write_tools"]) == 21
+    assert len(policy["read_tools"]) == 23
+    assert len(policy["write_tools"]) == 25
     assert "Hermes runtime" in policy["note"]
 
     allowed_pairs = {(tool["path"], tool["method"].lower()): tool for tool in allowlist["tools"]}
@@ -351,7 +351,7 @@ def test_openapi_aggregator_offline_fallback_still_complete():
                 assert "security" not in operation
             assert operation["operationId"]
             assert operation["responses"]
-    assert doc["x-home-agent-policy"]["tool_count"] == 42
+    assert doc["x-home-agent-policy"]["tool_count"] == 48
     # Path parameters from allowlist paths exist in fallback schema.
     status_params = doc["paths"]["/api/cameras/{camera_id}/status"]["get"]["parameters"]
     assert status_params[0]["name"] == "camera_id"

@@ -209,6 +209,20 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M7 6.5a8 8 0 1 0 10 0" />
     </>
   ),
+  book: (
+    <>
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z" />
+      <path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5" />
+      <path d="M8 7h8M8 11h6" />
+    </>
+  ),
+  helpCircle: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.5 9a2.5 2.5 0 1 1 4 2c-.9.6-1.5 1.1-1.5 2.2" />
+      <path d="M12 17h.01" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof ICONS;

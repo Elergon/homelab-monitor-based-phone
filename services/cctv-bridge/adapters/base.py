@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+import asyncio
 from pathlib import Path
 from typing import Any, Literal
 
@@ -48,8 +49,10 @@ class CameraStreamURLs(BaseModel):
     sub_webrtc_url: str
     sub_mse_url: str
     sub_mjpeg_url: str
+    sub_mp4_url: str
     main_webrtc_url: str
     main_mse_url: str
+    main_mp4_url: str
     snapshot_url: str
 
 
@@ -92,10 +95,49 @@ def build_proxy_stream_urls(camera_id: str) -> CameraStreamURLs:
         sub_webrtc_url=f"/go2rtc/api/webrtc?src={camera_id}_sub",
         sub_mse_url=f"/go2rtc/api/ws?src={camera_id}_sub",
         sub_mjpeg_url=f"/go2rtc/api/stream.mjpeg?src={camera_id}_sub",
+        sub_mp4_url=f"/go2rtc/api/stream.mp4?src={camera_id}_sub",
         main_webrtc_url=f"/go2rtc/api/webrtc?src={camera_id}_main",
         main_mse_url=f"/go2rtc/api/ws?src={camera_id}_main",
+        main_mp4_url=f"/go2rtc/api/stream.mp4?src={camera_id}_main",
         snapshot_url=f"/api/cameras/{camera_id}/snapshot",
     )
+
+
+async def _probe_tcp(host: str, port: int, timeout: float = 1.5) -> bool:
+    writer = None
+    try:
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, int(port)),
+            timeout=timeout,
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        if writer is not None:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def probe_camera_ports(
+    config: CameraConfig, *, timeout: float = 1.5
+) -> dict[str, bool]:
+    """Concurrently probe DVRIP, RTSP, ONVIF, and HTTP TCP reachability."""
+    dvrip, rtsp, onvif, http = await asyncio.gather(
+        _probe_tcp(config.host, config.dvrip_port, timeout),
+        _probe_tcp(config.host, config.rtsp_port, timeout),
+        _probe_tcp(config.host, config.onvif_port, timeout),
+        _probe_tcp(config.host, config.http_port, timeout),
+    )
+    return {
+        "dvrip": bool(dvrip),
+        "rtsp": bool(rtsp),
+        "onvif": bool(onvif),
+        "http": bool(http),
+    }
 
 
 class CameraAdapter(abc.ABC):
@@ -131,6 +173,22 @@ class CameraAdapter(abc.ABC):
     @abc.abstractmethod
     async def stream_recording(self, clip_id: str) -> bytes:
         """Fetch an on-demand SD-card clip by clip_id."""
+
+    async def diagnose(self) -> dict[str, Any]:
+        """Probe camera ports and return sanitized diagnostics (never credentials)."""
+        ports = await probe_camera_ports(self.config, timeout=1.5)
+        host_reachable = any(ports.values())
+        return {
+            "adapter": self.adapter_name,
+            "host_reachable": host_reachable,
+            "ports": ports,
+            "auth_status": "not_applicable",
+            "auth_ret": None,
+            "device_type": self.adapter_name,
+            "hint": (
+                "Camera host is reachable." if host_reachable else "Camera host is unreachable."
+            ),
+        }
 
     def public_info(self) -> dict[str, Any]:
         return {

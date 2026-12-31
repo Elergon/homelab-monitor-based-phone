@@ -151,6 +151,9 @@ EOF
   chmod +x "$HOME/.termux/boot/start-homelab.sh"
   echo "  Installed ~/.termux/boot/start-homelab.sh"
 
+  chmod +x "$REPO_ROOT/scripts/homelab.sh" "$REPO_ROOT/scripts/tutorial.sh" "$REPO_ROOT/scripts/watchdog.sh" 2>/dev/null || true
+  bash "$REPO_ROOT/scripts/homelab.sh" install-shortcuts || true
+
   if settings get system screen_off_timeout >/dev/null 2>&1; then
     echo "  [OK] Android screen_off_timeout readable."
   else
@@ -159,4 +162,4 @@ EOF
   fi
 fi
 
-echo "Bootstrap complete. Start all services with: bash scripts/watchdog.sh"
+echo "Bootstrap complete. Start all services with: homelab start  (or bash scripts/homelab.sh start)"

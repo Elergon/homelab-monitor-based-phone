@@ -8,6 +8,7 @@ import { CctvPage } from './pages/CctvPage';
 import { ClockPage } from './pages/ClockPage';
 import { ServicesNetworkPage } from './pages/ServicesNetworkPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { GuidePage } from './pages/GuidePage';
 
 function normalizePath(path: string): string {
   if (!path || path === '/') return '/';
@@ -55,6 +56,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const theme =
+      prefs.theme === 'obsidian'
+        ? 'burrow'
+        : prefs.theme === 'black'
+          ? 'oled-void'
+          : prefs.theme;
+    document.documentElement.dataset.theme = theme;
+  }, [prefs.theme]);
+
+  useEffect(() => {
     const onAuthRequired = () => {
       setAuthModalOpen(true);
       notify('Bearer token required for this action. Open the token dialog to unlock writes.', 'warn');
@@ -95,6 +106,7 @@ export default function App() {
   else if (path === '/clock') page = <ClockPage />;
   else if (path === '/services') page = <ServicesNetworkPage />;
   else if (path === '/settings') page = <SettingsPage />;
+  else if (path === '/guide') page = <GuidePage />;
   else page = <HomePage />;
 
   const toastTone =

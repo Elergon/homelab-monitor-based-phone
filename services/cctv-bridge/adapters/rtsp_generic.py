@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from urllib.parse import quote
 
 from .base import (
@@ -15,6 +16,7 @@ from .base import (
     ClipNotFoundError,
     RecordingSegment,
     build_proxy_stream_urls,
+    probe_camera_ports,
 )
 
 from .xiongmai_dvrip import utc_iso
@@ -76,3 +78,22 @@ class RtspGenericAdapter(CameraAdapter):
 
     async def stream_recording(self, clip_id: str) -> bytes:
         raise ClipNotFoundError("Clip not found")
+
+    async def diagnose(self) -> dict[str, Any]:
+        ports = await probe_camera_ports(self.config, timeout=1.5)
+        host_reachable = any(ports.values())
+        auth_status = "not_applicable"
+        hint = (
+            "RTSP camera host is reachable."
+            if host_reachable
+            else "Camera host is unreachable on RTSP, DVRIP, ONVIF, and HTTP ports."
+        )
+        return {
+            "adapter": self.adapter_name,
+            "host_reachable": host_reachable,
+            "ports": ports,
+            "auth_status": auth_status,
+            "auth_ret": None,
+            "device_type": "rtsp_generic",
+            "hint": hint,
+        }

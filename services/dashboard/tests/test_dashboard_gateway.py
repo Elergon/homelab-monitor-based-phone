@@ -168,7 +168,7 @@ def test_prefs_defaults_atomic_persistence_and_validation(tmp_path):
         "auto_dim_enabled": False,
         "auto_dim_level": 0.72,
         "sleep_layout_compact": True,
-        "theme": "obsidian",
+        "theme": "burrow",
     }
 
     updated = client.put(
@@ -225,7 +225,7 @@ def test_prefs_defaults_atomic_persistence_and_validation(tmp_path):
         "auto_dim_enabled": False,
         "auto_dim_level": 0.72,
         "sleep_layout_compact": True,
-        "theme": "obsidian",
+        "theme": "burrow",
     }
 
 
@@ -333,9 +333,9 @@ def test_agent_tools_exact_allowlist(tmp_path):
         "paperclip_control",
         "external_unallowlisted_http",
     ]
-    assert len(body["tools"]) == 42
-    assert sum(1 for tool in body["tools"] if tool["access"] == "read") == 21
-    assert sum(1 for tool in body["tools"] if tool["access"] == "write") == 21
+    assert len(body["tools"]) == 48
+    assert sum(1 for tool in body["tools"] if tool["access"] == "read") == 23
+    assert sum(1 for tool in body["tools"] if tool["access"] == "write") == 25
     assert response.headers["cache-control"] == "no-store"
 
 
@@ -357,9 +357,9 @@ def test_agent_openapi_fallback_and_live_merge(tmp_path):
     assert doc["servers"][0]["url"] == "http://<primary-host-ip>:8000"
     policy = doc["x-home-agent-policy"]
     assert policy["schema_version"] == "1.0.0"
-    assert policy["tool_count"] == 42
+    assert policy["tool_count"] == 48
     assert policy["forbidden_capabilities"] == allowlist["forbidden_capabilities"]
-    assert len(policy["allowlisted_operation_ids"]) == 42
+    assert len(policy["allowlisted_operation_ids"]) == 48
     assert doc["components"]["securitySchemes"]["BearerAuth"] == {
         "type": "http",
         "scheme": "bearer",

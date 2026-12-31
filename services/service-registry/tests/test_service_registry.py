@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 _BOOT_DIR = tempfile.mkdtemp(prefix="service-registry-test-")
 os.environ.setdefault("DATA_DIR", str(Path(_BOOT_DIR) / "data"))
 os.environ.setdefault("API_BEARER_TOKEN", "test-secret-token-12345")
+os.environ["SERVICE_PROBE_AUTOSTART"] = "false"
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
 if str(SERVICE_DIR) not in sys.path:
@@ -783,3 +785,48 @@ def test_probe_status_disabled_services_excluded(tmp_path):
     assert status["clusters"]["apps"]["total"] == 1  # immich remains
     assert status["hosts"]["primary"]["state"] == "offline"
     assert status["hosts"]["primary"]["online_services"] == 0
+
+
+def test_automatic_startup_probing_populates_online_without_manual_run(tmp_path, monkeypatch):
+    class AutoProber:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def probe_many(self, services, now=None):
+            self.calls += 1
+            return {
+                service["id"]: ProbeResult(
+                    online=True,
+                    state="online",
+                    latency_ms=1.5,
+                    checked_at_utc="2026-01-01T00:00:00Z",
+                    status_note="http_200",
+                    intermittent_expected_offline=False,
+                )
+                for service in services
+            }
+
+    monkeypatch.setenv("SERVICE_PROBE_INITIAL_DELAY_SECONDS", "0.02")
+    prober = AutoProber()
+    settings = make_settings(tmp_path)
+    app = app_module.create_app(
+        settings,
+        prober=prober,
+        enable_background_probes=True,
+        probe_interval_seconds=5.0,
+    )
+    with TestClient(app) as client:
+        deadline = time.monotonic() + 3.0
+        listing = []
+        while time.monotonic() < deadline:
+            listing = client.get("/api/registry/services").json()["services"]
+            if service_by_id(listing, "dashboard")["state"] == "online":
+                break
+            time.sleep(0.02)
+        dashboard = service_by_id(listing, "dashboard")
+        assert dashboard["online"] is True
+        assert dashboard["state"] == "online"
+        assert dashboard["checked_at_utc"] == "2026-01-01T00:00:00Z"
+        assert prober.calls >= 1
+    # No POST /api/probes/run was needed to populate state.
+    assert prober.calls >= 1

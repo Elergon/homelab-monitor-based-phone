@@ -3,23 +3,102 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
+
+_TZ_NAME_RE = re.compile(r"^[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)*$")
+_FIXED_OFFSET_FALLBACK_HOURS = {
+    "Asia/Jakarta": 7,
+    "Asia/Pontianak": 7,
+    "Asia/Makassar": 8,
+    "Asia/Jayapura": 9,
+}
 
 
 def run_command(cmd: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
-def resolve_timezone(tz_name: str | None):
-    if not tz_name or tz_name.strip().upper() == "UTC":
+def _is_auto_timezone(tz_name: str | None) -> bool:
+    text = "" if tz_name is None else str(tz_name).strip()
+    return not text or text.lower() == "auto"
+
+
+def _valid_timezone_name(name: str | None) -> str | None:
+    text = "" if name is None else str(name).strip()
+    if not text or text.lower() == "auto":
+        return None
+    if text.upper() == "UTC":
+        return "UTC"
+    if _TZ_NAME_RE.fullmatch(text):
+        return text
+    return None
+
+
+def detect_timezone_name(
+    *,
+    env: Mapping[str, str] | None = None,
+    command_runner: Callable[..., Any] | None = None,
+) -> str:
+    """Resolve auto timezone: TZ env -> Android getprop -> UTC."""
+    source = os.environ if env is None else env
+    tz_env = source.get("TZ") if isinstance(source, Mapping) else None
+    if tz_env is None:
+        tz_env = os.environ.get("TZ")
+    from_tz = _valid_timezone_name(tz_env)
+    if from_tz:
+        return from_tz
+    runner = command_runner or run_command
+    try:
+        try:
+            result = runner(["getprop", "persist.sys.timezone"], timeout=1.5)
+        except TypeError:
+            result = runner(["getprop", "persist.sys.timezone"])
+        if result is not None and getattr(result, "returncode", 1) == 0:
+            candidate = _valid_timezone_name(getattr(result, "stdout", "") or "")
+            if candidate:
+                return candidate
+    except Exception:  # noqa: BLE001 - getprop is Android-only
+        pass
+    return "UTC"
+
+
+def resolve_timezone_name(
+    tz_name: str | None,
+    *,
+    env: Mapping[str, str] | None = None,
+    command_runner: Callable[..., Any] | None = None,
+) -> str:
+    if _is_auto_timezone(tz_name):
+        return detect_timezone_name(env=env, command_runner=command_runner)
+    text = str(tz_name).strip()
+    if text.upper() == "UTC":
+        return "UTC"
+    if _valid_timezone_name(text):
+        return text
+    return "UTC"
+
+
+def resolve_timezone(
+    tz_name: str | None,
+    *,
+    env: Mapping[str, str] | None = None,
+    command_runner: Callable[..., Any] | None = None,
+):
+    name = resolve_timezone_name(tz_name, env=env, command_runner=command_runner)
+    if name.upper() == "UTC":
         return timezone.utc
     try:
-        return ZoneInfo(tz_name.strip())
+        return ZoneInfo(name)
     except Exception:
+        hours = _FIXED_OFFSET_FALLBACK_HOURS.get(name)
+        if hours is not None:
+            return timezone(timedelta(hours=hours), name)
         return timezone.utc
 
 

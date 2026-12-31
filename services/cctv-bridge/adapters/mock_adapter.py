@@ -6,6 +6,7 @@ import base64
 import hashlib
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 from .base import (
     AdapterHealth,
@@ -118,3 +119,14 @@ class MockAdapter(CameraAdapter):
         ):
             raise ClipNotFoundError("Clip not found")
         return self._clip_bytes(value)
+
+    async def diagnose(self) -> dict[str, Any]:
+        return {
+            "adapter": self.adapter_name,
+            "host_reachable": True,
+            "ports": {"dvrip": True, "rtsp": True, "onvif": True, "http": True},
+            "auth_status": "ok",
+            "auth_ret": 100,
+            "device_type": "mock",
+            "hint": "Mock camera adapter is always reachable for offline UI preview.",
+        }

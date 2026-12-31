@@ -48,6 +48,8 @@ from adapters.xiongmai_dvrip import (  # noqa: E402
     FILE_QUERY_MESSAGE_ID,
     HEADER_STRUCT,
     LOGIN_MESSAGE_ID,
+    PLAYBACK_CLAIM_ID,
+    PLAYBACK_MESSAGE_ID,
     build_dvrip_frame,
     build_file_query_payload,
     build_login_payload,
@@ -56,6 +58,7 @@ from adapters.xiongmai_dvrip import (  # noqa: E402
     parse_dvrip_frame,
     parse_file_query_response,
     read_dvrip_frame,
+    sofia_hash,
 )
 from cache_quota import CctvCacheManager  # noqa: E402
 from go2rtc_manager import (  # noqa: E402
@@ -133,8 +136,10 @@ def test_adapter_factory_xiongmai_rtsp_mock(tmp_path):
     assert urls.sub_webrtc_url == "/go2rtc/api/webrtc?src=front-door_sub"
     assert urls.sub_mse_url == "/go2rtc/api/ws?src=front-door_sub"
     assert urls.sub_mjpeg_url == "/go2rtc/api/stream.mjpeg?src=front-door_sub"
+    assert urls.sub_mp4_url == "/go2rtc/api/stream.mp4?src=front-door_sub"
     assert urls.main_webrtc_url == "/go2rtc/api/webrtc?src=front-door_main"
     assert urls.main_mse_url == "/go2rtc/api/ws?src=front-door_main"
+    assert urls.main_mp4_url == "/go2rtc/api/stream.mp4?src=front-door_main"
     assert urls.snapshot_url == "/api/cameras/front-door/snapshot"
     public_dump = json.dumps(urls.model_dump()) + json.dumps(xiongmai.public_info())
     assert "test-cam-pass" not in public_dump
@@ -145,6 +150,13 @@ def test_adapter_factory_xiongmai_rtsp_mock(tmp_path):
     assert sources["main"] == (
         "dvrip://admin:test-cam-pass@192.0.2.100:34567?channel=0&subtype=0"
     )
+    extra = xiongmai.go2rtc_extra_sources()
+    assert extra["sub"] == [
+        "rtsp://admin:test-cam-pass@192.0.2.100:554/user=admin&password=test-cam-pass&channel=1&stream=1.sdp?real_stream"
+    ]
+    assert extra["main"] == [
+        "rtsp://admin:test-cam-pass@192.0.2.100:554/user=admin&password=test-cam-pass&channel=1&stream=0.sdp?real_stream"
+    ]
 
     rtsp_cfg = make_camera_config(
         tmp_path,
@@ -277,11 +289,15 @@ def test_zero_password_leakage_across_responses_openapi_and_yaml(tmp_path):
     assert yaml_path.exists()
     config = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
     assert config["api"]["listen"] == "127.0.0.1:1984"
+    assert config["webrtc"]["listen"] == ":8555"
+    assert config["rtsp"]["listen"] == "127.0.0.1:8554"
     assert config["streams"]["front-door_sub"] == [
-        "dvrip://admin:test-cam-pass@192.0.2.100:34567?channel=0&subtype=1"
+        "dvrip://admin:test-cam-pass@192.0.2.100:34567?channel=0&subtype=1",
+        "rtsp://admin:test-cam-pass@192.0.2.100:554/user=admin&password=test-cam-pass&channel=1&stream=1.sdp?real_stream",
     ]
     assert config["streams"]["front-door_main"] == [
-        "dvrip://admin:test-cam-pass@192.0.2.100:34567?channel=0&subtype=0"
+        "dvrip://admin:test-cam-pass@192.0.2.100:34567?channel=0&subtype=0",
+        "rtsp://admin:test-cam-pass@192.0.2.100:554/user=admin&password=test-cam-pass&channel=1&stream=0.sdp?real_stream",
     ]
     # No transcoding entries are configured.
     assert all("ffmpeg" not in str(v).lower() for v in config["streams"].values())
@@ -304,9 +320,14 @@ def test_dvrip_frame_builder_parser_and_payloads(tmp_path):
     parsed = parse_dvrip_frame(frame)
     assert parsed["session_id"] == 77
     assert parsed["sequence"] == 3
+    assert parsed["msg_id"] == LOGIN_MESSAGE_ID
+    assert parsed["offset"] == LOGIN_MESSAGE_ID
     assert parsed["json"]["Id"] == 1000
     assert parsed["json"]["Params"]["User"] == "admin"
     assert parsed["payload"].startswith(b"{")
+    assert HEADER_STRUCT.unpack_from(frame, 0)[6] == LOGIN_MESSAGE_ID
+    login_frame = build_dvrip_frame(build_login_payload(make_camera_config(tmp_path, adapter="xiongmai_dvrip")), msg_id=LOGIN_MESSAGE_ID)
+    assert login_frame.endswith(b"\x00")
 
     with pytest.raises(ValueError):
         parse_dvrip_frame(b"\x00\x01" + frame[2:])
@@ -326,39 +347,40 @@ def test_dvrip_frame_builder_parser_and_payloads(tmp_path):
 
     camera = make_camera_config(tmp_path, adapter="xiongmai_dvrip")
     login = build_login_payload(camera)
-    assert login["Id"] == 1000
-    assert login["Name"] == "Login"
-    assert login["Params"]["User"] == "admin"
-    assert len(login["Params"]["Password"]) == 32
-    int(login["Params"]["Password"], 16)
+    assert login["EncryptType"] == "MD5"
+    assert login["LoginType"] == "DVRIP-Web"
+    assert login["UserName"] == "admin"
+    assert login["PassWord"] == sofia_hash("test-cam-pass")
+    assert len(login["PassWord"]) == 8
+    assert sofia_hash("") == sofia_hash("")
     query = build_file_query_payload(camera, "2026-01-15")
-    assert query["Id"] == 1440
     assert query["Name"] == "OPFileQuery"
-    assert query["Params"]["BeginTime"] == "2026-01-15 00:00:00"
-    assert query["Params"]["EndTime"] == "2026-01-15 23:59:59"
-    assert query["Params"]["Channel"] == 0
+    assert query["SessionID"] == "0x00000000"
+    assert query["OPFileQuery"]["BeginTime"] == "2026-01-15 00:00:00"
+    assert query["OPFileQuery"]["EndTime"] == "2026-01-15 23:59:59"
+    assert query["OPFileQuery"]["Channel"] == 0
+    assert query["OPFileQuery"]["Type"] == "h264"
+    assert query["OPFileQuery"]["DriverTypeMask"] == "0x0000FFFF"
+    assert query["OPFileQuery"]["Event"] == "*"
 
     response_payload = {
-        "Id": 1440,
         "Ret": 100,
-        "Params": {
-            "OPFileQuery": [
-                {
-                    "BeginTime": "2026-01-15 10:00:00",
-                    "EndTime": "2026-01-15 10:01:30",
-                    "FilePath": "2026-01-15/10.00.00-10.01.30[0].dav",
-                    "FileSize": 1048576,
-                    "Event": "Motion",
-                },
-                {
-                    "BeginTime": "2026-01-15 09:00:00",
-                    "EndTime": "2026-01-15 09:00:30",
-                    "FilePath": "2026-01-15/09.00.00-09.00.30[0].dav",
-                    "FileSize": 512,
-                },
-                {"BeginTime": "bad", "EndTime": "bad"},
-            ]
-        },
+        "OPFileQuery": [
+            {
+                "BeginTime": "2026-01-15 10:00:00",
+                "EndTime": "2026-01-15 10:01:30",
+                "FileName": "/idea0/2026-01-15/10.00.00-10.01.30[0].dav",
+                "FileLength": "0x0001A400",
+                "Event": "Motion",
+            },
+            {
+                "BeginTime": "2026-01-15 09:00:00",
+                "EndTime": "2026-01-15 09:00:30",
+                "FilePath": "2026-01-15/09.00.00-09.00.30[0].dav",
+                "FileSize": 512,
+            },
+            {"BeginTime": "bad", "EndTime": "bad"},
+        ],
     }
     segments = parse_file_query_response(response_payload, "2026-01-15")
     assert len(segments) == 2
@@ -367,12 +389,22 @@ def test_dvrip_frame_builder_parser_and_payloads(tmp_path):
     assert segments[0].event_type == "continuous"
     assert segments[1].event_type == "motion"
     assert segments[1].duration_seconds == 90.0
-    assert segments[1].size_bytes == 1048576
-    assert decode_clip_id(segments[1].clip_id) == "2026-01-15/10.00.00-10.01.30[0].dav"
+    assert segments[1].size_bytes == int("0001A400", 16) * 1024
+    assert decode_clip_id(segments[1].clip_id) == "/idea0/2026-01-15/10.00.00-10.01.30[0].dav"
+    assert decode_clip_id(segments[0].clip_id) == "2026-01-15/09.00.00-09.00.30[0].dav"
+    # Params.OPFileQuery nested list also supported.
+    nested = {"Ret": 100, "Params": {"OPFileQuery": response_payload["OPFileQuery"]}}
+    assert len(parse_file_query_response(nested, "2026-01-15")) == 2
     with pytest.raises(ValueError):
         decode_clip_id("../../etc/passwd")
     with pytest.raises(ValueError):
         decode_clip_id(encode_clip_id("../secret"))
+    with pytest.raises(ValueError):
+        decode_clip_id(encode_clip_id("/etc/passwd"))
+    with pytest.raises(ValueError):
+        decode_clip_id(encode_clip_id("bad\x00path"))
+    with pytest.raises(ValueError):
+        decode_clip_id(encode_clip_id("bad\\path"))
     assert parse_file_query_response({}, "2026-01-15") == []
 
 
@@ -386,7 +418,8 @@ def test_xiongmai_mocked_sd_timeline_over_dvrip_socket(tmp_path):
                 received.append(login_frame["json"])
                 writer.write(
                     build_dvrip_frame(
-                        {"Id": 1000, "Ret": 100, "Session": "test-session"},
+                        {"Ret": 100, "SessionID": "0x00001092"},
+                        msg_id=1001,
                         session_id=4242,
                         sequence=0,
                     )
@@ -395,22 +428,19 @@ def test_xiongmai_mocked_sd_timeline_over_dvrip_socket(tmp_path):
                 query_frame = await read_dvrip_frame(reader)
                 received.append(query_frame["json"])
                 response = {
-                    "Id": 1440,
                     "Ret": 100,
-                    "Params": {
-                        "OPFileQuery": [
-                            {
-                                "BeginTime": "2026-01-15 10:00:00",
-                                "EndTime": "2026-01-15 10:01:30",
-                                "FilePath": "2026-01-15/10.00.00-10.01.30[0].dav",
-                                "FileSize": 2048,
-                                "Event": "motion",
-                            }
-                        ]
-                    },
+                    "OPFileQuery": [
+                        {
+                            "BeginTime": "2026-01-15 10:00:00",
+                            "EndTime": "2026-01-15 10:01:30",
+                            "FileName": "/idea0/2026-01-15/10.00.00-10.01.30[0].dav",
+                            "FileLength": "0x00000002",
+                            "Event": "motion",
+                        }
+                    ],
                 }
                 writer.write(
-                    build_dvrip_frame(response, session_id=4242, sequence=1)
+                    build_dvrip_frame(response, msg_id=1441, session_id=4242, sequence=1)
                 )
                 await writer.drain()
             finally:
@@ -439,21 +469,22 @@ def test_xiongmai_mocked_sd_timeline_over_dvrip_socket(tmp_path):
         return received, segments
 
     received, segments = asyncio.run(scenario())
-    assert received[0]["Id"] == 1000
-    assert received[0]["Name"] == "Login"
-    assert received[0]["Params"]["User"] == "admin"
-    assert received[0]["Id"] == LOGIN_MESSAGE_ID
-    assert received[1]["Id"] == FILE_QUERY_MESSAGE_ID
+    assert received[0]["UserName"] == "admin"
+    assert received[0]["PassWord"] == sofia_hash("test-cam-pass")
+    assert received[0]["LoginType"] == "DVRIP-Web"
+    assert received[0]["EncryptType"] == "MD5"
     assert received[1]["Name"] == "OPFileQuery"
-    assert received[1]["Params"]["BeginTime"] == "2026-01-15 00:00:00"
+    assert received[1]["SessionID"] == "0x00001092"
+    assert received[1]["OPFileQuery"]["BeginTime"] == "2026-01-15 00:00:00"
+    assert received[1]["OPFileQuery"]["Type"] == "h264"
     assert len(segments) == 1
     seg = segments[0]
-    assert seg.clip_id == encode_clip_id("2026-01-15/10.00.00-10.01.30[0].dav")
+    assert seg.clip_id == encode_clip_id("/idea0/2026-01-15/10.00.00-10.01.30[0].dav")
     assert seg.start_utc == "2026-01-15T10:00:00Z"
     assert seg.end_utc == "2026-01-15T10:01:30Z"
     assert seg.duration_seconds == 90.0
     assert seg.event_type == "motion"
-    assert seg.size_bytes == 2048
+    assert seg.size_bytes == 2 * 1024
     assert "test-cam-pass" not in json.dumps(seg.model_dump())
 
 
@@ -511,8 +542,10 @@ def test_camera_list_status_and_reconnect_backoff(tmp_path):
         "sub_webrtc_url",
         "sub_mse_url",
         "sub_mjpeg_url",
+        "sub_mp4_url",
         "main_webrtc_url",
         "main_mse_url",
+        "main_mp4_url",
         "snapshot_url",
     }
     assert "test-cam-pass" not in json.dumps(cameras)
@@ -524,6 +557,7 @@ def test_camera_list_status_and_reconnect_backoff(tmp_path):
     assert status["signal_drop_count"] == 0
     assert status["last_good_snapshot_utc"] is None
     assert status["last_timeline_status"] is None
+    assert status["go2rtc_running"] is False
 
     # Snapshot success records last-good timestamp and online state.
     snap = client.get("/api/cameras/front-door/snapshot")
@@ -987,9 +1021,270 @@ def test_go2rtc_manager_standalone(tmp_path):
     path = manager.write_config([config], {config.id: adapter})
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert loaded["api"]["listen"] == "127.0.0.1:1984"
-    assert loaded["webrtc"]["listen"] == "127.0.0.1:1984"
+    assert loaded["webrtc"]["listen"] == ":8555"
+    assert loaded["rtsp"]["listen"] == "127.0.0.1:8554"
     assert loaded["streams"]["front-door_sub"] == ["rtsp://admin:test-cam-pass@192.0.2.105:554/stream2"]
     assert loaded["streams"]["front-door_main"] == ["rtsp://admin:test-cam-pass@192.0.2.105:554/stream1"]
     assert not list(path.parent.glob("*.tmp.*"))
     refreshed = manager.refresh([config], {config.id: adapter})
     assert refreshed == path
+
+
+def test_diagnostics_endpoint_and_go2rtc_probe(tmp_path):
+    class FakeGo2rtc:
+        def __init__(self, config_path, **kwargs):
+            self.config_path = Path(config_path)
+            self.base_url = "http://127.0.0.1:1984"
+
+        def write_config(self, cameras, adapters):
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            self.config_path.write_text("streams: {}\n", encoding="utf-8")
+            return self.config_path
+
+        def refresh(self, cameras, adapters):
+            return self.write_config(cameras, adapters)
+
+        async def probe_go2rtc(self, timeout=1.5):
+            return {"running": True, "streams": ["front-door_sub", "front-door_main"], "error": None}
+
+    settings = make_settings(
+        tmp_path,
+        camera=make_camera_config(tmp_path, adapter="mock", password="super-secret-cam-pass"),
+    )
+    client, _app = make_client(
+        tmp_path,
+        settings=settings,
+        go2rtc_manager=FakeGo2rtc(settings.data_dir / "go2rtc.yaml"),
+        now_fn=lambda: epoch(2026, 1, 15, 12, 0),
+    )
+    resp = client.get("/api/cameras/front-door/diagnostics")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["camera_id"] == "front-door"
+    assert body["adapter"] == "mock"
+    assert body["go2rtc_running"] is True
+    assert body["go2rtc_streams"] == ["front-door_sub", "front-door_main"]
+    assert set(body["ports"]) == {"dvrip", "rtsp", "onvif", "http"}
+    assert body["auth_status"] == "ok"
+    assert body["auth_ret"] == 100
+    assert body["hint"]
+    assert body["checked_at_utc"] == "2026-01-15T12:00:00Z"
+    assert "super-secret-cam-pass" not in resp.text
+    status = client.get("/api/cameras/front-door/status").json()
+    assert status["go2rtc_running"] is True
+
+    openapi = client.get("/openapi.json").json()
+    op = openapi["paths"]["/api/cameras/{camera_id}/diagnostics"]["get"]
+    assert op["operationId"] == "diagnose_camera"
+    assert op["tags"] == ["cameras"]
+    assert op["summary"] and op["description"]
+
+
+def test_xiongmai_diagnose_auth_statuses(tmp_path):
+    async def diagnose_with_ret(ret: int, device_type: str = "H264DVR 1.0") -> dict:
+        async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            try:
+                frame = await read_dvrip_frame(reader)
+                assert parse_dvrip_frame_header_msg_id(frame) == LOGIN_MESSAGE_ID
+                writer.write(
+                    build_dvrip_frame(
+                        {"Ret": ret, "DeviceType": device_type},
+                        msg_id=1001,
+                        session_id=99,
+                        sequence=0,
+                    )
+                )
+                await writer.drain()
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            config = make_camera_config(
+                tmp_path,
+                id="cam-diag",
+                adapter="xiongmai_dvrip",
+                host="127.0.0.1",
+                dvrip_port=port,
+                rtsp_port=1,
+                onvif_port=1,
+                http_port=1,
+                password="diag-secret-pass",
+            )
+            adapter = XiongmaiDvripAdapter(config, timeout=1.0)
+            result = await adapter.diagnose()
+        finally:
+            server.close()
+            await server.wait_closed()
+        return result
+
+    ok = asyncio.run(diagnose_with_ret(100))
+    assert ok["adapter"] == "xiongmai_dvrip"
+    assert ok["auth_status"] == "ok"
+    assert ok["auth_ret"] == 100
+    assert ok["device_type"] == "H264DVR 1.0"
+    assert ok["ports"]["dvrip"] is True
+    assert ok["host_reachable"] is True
+    assert "diag-secret-pass" not in json.dumps(ok)
+    assert "diag-secret-pass" not in ok["hint"]
+
+    wrong = asyncio.run(diagnose_with_ret(205))
+    assert wrong["auth_status"] == "wrong_password"
+    assert wrong["auth_ret"] == 205
+    missing_user = asyncio.run(diagnose_with_ret(203))
+    assert missing_user["auth_status"] == "user_not_found"
+    other = asyncio.run(diagnose_with_ret(999))
+    assert other["auth_status"] == "error_999"
+
+
+def parse_dvrip_frame_header_msg_id(frame: dict) -> int:
+    return int(frame.get("msg_id") or frame.get("offset") or 0)
+
+
+def test_xiongmai_timeline_status_codes(tmp_path):
+    async def scenario(ret_login: int, ret_query: int):
+        async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            try:
+                await read_dvrip_frame(reader)
+                writer.write(build_dvrip_frame({"Ret": ret_login}, msg_id=1001, session_id=7))
+                await writer.drain()
+                if ret_login == 100:
+                    await read_dvrip_frame(reader)
+                    writer.write(build_dvrip_frame({"Ret": ret_query}, msg_id=1441, session_id=7))
+                    await writer.drain()
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            config = make_camera_config(
+                tmp_path,
+                id="cam-status",
+                adapter="xiongmai_dvrip",
+                host="127.0.0.1",
+                dvrip_port=port,
+            )
+            adapter = XiongmaiDvripAdapter(config, timeout=1.0)
+            segments = await adapter.list_recordings("2026-01-15")
+            return segments, adapter.last_timeline_status
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    segments, status = asyncio.run(scenario(205, 100))
+    assert segments == [] and status == "auth_failed_wrong_password"
+    segments, status = asyncio.run(scenario(203, 100))
+    assert segments == [] and status == "auth_failed_user_not_found"
+    segments, status = asyncio.run(scenario(100, 511))
+    assert segments == [] and status == "no_recordings"
+
+
+def test_xiongmai_op_playback_download_protocol(tmp_path):
+    raw_video = b"\x00\x00\x00\x01\x67\x42\x00\x1e" + b"video-bytes"
+
+    async def scenario():
+        received_claim: list[dict] = []
+
+        async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            try:
+                frame = await read_dvrip_frame(reader)
+                msg_id = int(frame.get("msg_id") or 0)
+                if msg_id == LOGIN_MESSAGE_ID:
+                    writer.write(
+                        build_dvrip_frame(
+                            {"Ret": 100, "SessionID": "0x00000042"},
+                            msg_id=1001,
+                            session_id=66,
+                        )
+                    )
+                    await writer.drain()
+                    start = await read_dvrip_frame(reader)
+                    assert int(start["msg_id"]) == PLAYBACK_MESSAGE_ID
+                    assert start["json"]["OPPlayBack"]["Action"] == "DownloadStart"
+                    writer.write(build_dvrip_frame({"Ret": 100}, msg_id=1421, session_id=66))
+                    await writer.drain()
+                elif msg_id == PLAYBACK_CLAIM_ID:
+                    received_claim.append(frame["json"])
+                    writer.write(
+                        build_dvrip_frame(
+                            raw_video,
+                            msg_id=1426,
+                            session_id=66,
+                            total=1,
+                            current=1,
+                        )
+                    )
+                    await writer.drain()
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            config = make_camera_config(
+                tmp_path,
+                id="cam-play",
+                adapter="xiongmai_dvrip",
+                host="127.0.0.1",
+                dvrip_port=port,
+                password="play-secret-pass",
+            )
+            adapter = XiongmaiDvripAdapter(config, timeout=1.0)
+            data = await adapter.stream_recording(
+                encode_clip_id("/idea0/2026-01-15/10.00.00-10.01.30[0].dav")
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+        return data, received_claim
+
+    data, claims = asyncio.run(scenario())
+    assert data
+    assert claims
+    assert claims[0]["OPPlayBack"]["Action"] == "Claim"
+    assert "play-secret-pass" not in json.dumps(claims)
+
+
+def test_go2rtc_probe_go2rtc_mocked():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/streams"
+        return httpx.Response(200, json={"front-door_sub": {}, "front-door_main": {}})
+
+    manager = Go2rtcManager(
+        "unused.yaml",
+        base_url="http://127.0.0.1:1984",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    result = asyncio.run(manager.probe_go2rtc())
+    assert result == {
+        "running": True,
+        "streams": ["front-door_sub", "front-door_main"],
+        "error": None,
+    }
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    manager_down = Go2rtcManager(
+        "unused.yaml",
+        base_url="http://127.0.0.1:1984",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(failing)),
+    )
+    down = asyncio.run(manager_down.probe_go2rtc())
+    assert down["running"] is False
+    assert down["streams"] == []
+    assert down["error"] == "ConnectError"

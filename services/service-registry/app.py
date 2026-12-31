@@ -6,9 +6,11 @@ Probes. Hermes-ready OpenAPI 3.1 endpoints follow docs/api-contract.md Section 3
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
 import time
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -286,11 +288,30 @@ def build_probe_status(store: RegistryStore, now_iso: str | None = None) -> dict
     }
 
 
+def _env_bool_value(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _env_float_value(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
 def create_app(
     settings: Settings | None = None,
     *,
     store: RegistryStore | None = None,
     prober: ServiceProber | None = None,
+    enable_background_probes: bool | None = None,
+    probe_interval_seconds: float | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     started_at = time.monotonic()
@@ -308,6 +329,46 @@ def create_app(
         store = RegistryStore(cfg.data_dir / "registry.json", defaults_provider=defaults)
     prober = prober or ServiceProber()
 
+    if enable_background_probes is None:
+        probes_enabled = _env_bool_value("SERVICE_PROBE_AUTOSTART", True)
+    else:
+        probes_enabled = bool(enable_background_probes)
+    if probe_interval_seconds is None:
+        probe_interval = max(5.0, _env_float_value("SERVICE_PROBE_INTERVAL_SECONDS", 60.0))
+    else:
+        probe_interval = max(0.05, float(probe_interval_seconds))
+    initial_delay = max(0.0, _env_float_value("SERVICE_PROBE_INITIAL_DELAY_SECONDS", 1.5))
+
+    async def _probe_loop() -> None:
+        try:
+            if initial_delay > 0:
+                await asyncio.sleep(initial_delay)
+            while True:
+                try:
+                    services = store.list_services(include_disabled=False)
+                    results = await prober.probe_many(services)
+                    store.set_probe_results(results)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - periodic probes never crash the service
+                    pass
+                await asyncio.sleep(probe_interval)
+        except asyncio.CancelledError:
+            return
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        task: asyncio.Task | None = None
+        if probes_enabled:
+            task = asyncio.create_task(_probe_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
     app = FastAPI(
         title="Pocket Homelab — service-registry",
         description=(
@@ -315,10 +376,13 @@ def create_app(
             "grouped Service Cluster summaries, Host power states, and async Service Probes."
         ),
         version=SERVICE_VERSION,
+        lifespan=lifespan,
     )
     app.state.settings = cfg
     app.state.store = store
     app.state.prober = prober
+    app.state.background_probes_enabled = probes_enabled
+    app.state.probe_interval_seconds = probe_interval
 
     install_common_handlers(app)
     install_security_middleware(app)

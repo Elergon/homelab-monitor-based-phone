@@ -8,7 +8,7 @@ export const DEFAULT_PREFS: DashboardPrefs = {
   auto_dim_enabled: false,
   auto_dim_level: 0.72,
   sleep_layout_compact: true,
-  theme: 'obsidian',
+  theme: 'burrow',
 };
 
 export interface AppContextValue {

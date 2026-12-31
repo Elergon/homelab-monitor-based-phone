@@ -66,7 +66,17 @@
 ### 3.1 `services/sys-monitor` (`:8001`)
 - `GET /health` (`operation_id: sys_monitor_health`)
 - `GET /api/system/telemetry` (`operation_id: get_system_telemetry`)
-  - Returns **Primary Host** battery (`percentage`, `temperature_c`, `plugged`, `status`, `health`, `source`), **Thermal Guard** (`state`: `"ok" | "warning" | "critical"`, `warn_c`, `critical_c`, `shed_non_essential_load`: bool), memory (`total_mb`, `used_mb`, `available_mb`, `percent`), storage (`total_gb`, `used_gb`, `free_gb`, `percent`), `uptime_seconds`, and `host_model` (`"Samsung Galaxy A51 (SM-A515F)"` or detected Android model).
+  - Returns **Primary Host** battery (`percentage`, `temperature_c`, `plugged`, `status`, `health`, `source`), **Thermal Guard** (`state`: `"ok" | "warning" | "critical"`, `warn_c`, `critical_c`, `shed_non_essential_load`: bool), memory (`total_mb`, `used_mb`, `available_mb`, `percent`), storage (`total_gb`, `used_gb`, `free_gb`, `percent`), `uptime_seconds`, `host_model` (`"Samsung Galaxy A51 (SM-A515F)"` or detected Android model), and additive optional `battery_guard` summary.
+- `GET /api/system/battery-guard` (`operation_id: get_battery_guard_status`)
+  - Returns persisted phone-only 3-tier Battery Guard state (`current_tier`: `"normal" | "tier1_shed" | "tier2_stop_all" | "tier3_shutdown"`, `manual_start_required`, `action`, battery/plug context, `last_notified_tier`, `poweroff_attempted`, `poweroff_result`, `recent_events`, policy thresholds, and redacted `channels` with `enabled`, `configured`, `masked_target`). Never returns notification secrets.
+- `PUT /api/system/battery-guard/config` (`operation_id: update_battery_guard_config`, **Bearer required**)
+  - Atomically updates policy (`enabled`, `only_when_discharging`, `tier1_shed_percent`, `tier2_stop_all_percent`, `tier3_shutdown_percent`, `non_essential_services`, `attempt_device_poweroff`) and notification channel flags/secrets. Secrets are persisted in `$DATA_DIR/battery_guard_secrets.json` with `chmod 600` and are never returned.
+- `POST /api/system/battery-guard/test-notify` (`operation_id: test_battery_guard_notification`, **Bearer required**)
+  - Dispatches a test notification across enabled configured channels (Telegram, Discord, ntfy, generic webhook, local Termux notification). External channels are disabled by default.
+- `POST /api/system/battery-guard/simulate` (`operation_id: simulate_battery_guard`, **Bearer required**)
+  - Body: `{"percentage": 55, "plugged": "UNPLUGGED", "status": "DISCHARGING", "dry_run": true}`. Evaluates the 3-tier phone-only state machine without persisting or notifying when `dry_run=true`.
+- `POST /api/system/battery-guard/resume` (`operation_id: resume_from_battery_guard`, **Bearer required**)
+  - Clears `manual_start_required`, resets the Battery Guard action to `normal`, and re-allows Services after a tier2/tier3 shutdown lock. Also invoked by `homelab start` / `scripts/watchdog.sh --manual-start`.
 - `GET /api/system/thermal-events?limit=50` (`operation_id: list_thermal_events`)
   - Returns recent **Thermal Guard** warning/critical events persisted in SQLite.
 - `GET /api/system/caches` (`operation_id: get_cache_quotas`)
@@ -144,9 +154,11 @@
 ### 3.5 `services/cctv-bridge` (`:8005`) — Phase 1 Core + Phase 2 Disabled Stub
 - `GET /health` (`operation_id: cctv_bridge_health`)
 - `GET /api/cameras` (`operation_id: list_cameras`)
-  - Returns configured cameras (`id`, `name`, `adapter`, `state`: `"online" | "reconnecting" | "offline"`, `last_seen_utc`, `last_seen_ago_seconds`, `reconnect_attempts`, `active_profile`: `"sub" | "main"`, `streams`: `{sub_webrtc_url, sub_mse_url, sub_mjpeg_url, main_webrtc_url, main_mse_url}`, `phase2_alerts_enabled`: false). Never leaks `CAMERA_PASSWORD`!
+  - Returns configured cameras (`id`, `name`, `adapter`, `state`: `"online" | "reconnecting" | "offline"`, `last_seen_utc`, `last_seen_ago_seconds`, `reconnect_attempts`, `active_profile`: `"sub" | "main"`, `streams`: `{sub_webrtc_url, sub_mse_url, sub_mjpeg_url, sub_mp4_url, main_webrtc_url, main_mse_url, main_mp4_url, snapshot_url}`, `phase2_alerts_enabled`: false). Never leaks `CAMERA_PASSWORD`!
 - `GET /api/cameras/{camera_id}/status` (`operation_id: get_camera_status`)
-  - Detailed reconnect backoff state (`1s -> 2s -> 5s` cap), **Sub-Stream** warm status, signal drop count, and last-good snapshot timestamp.
+  - Detailed reconnect backoff state (`1s -> 2s -> 5s` cap), **Sub-Stream** warm status, signal drop count, last-good snapshot timestamp, and `go2rtc_running`.
+- `GET /api/cameras/{camera_id}/diagnostics` (`operation_id: diagnose_camera`)
+  - Concurrently probes DVRIP/RTSP/ONVIF/HTTP port reachability, attempts real Xiongmai Sofia DVRIP login where supported (`auth_status`: `ok | wrong_password | user_not_found | error_<ret> | unreachable`), reports `go2rtc_running`, `go2rtc_streams`, `checked_at_utc`, and a sanitized `hint` without credentials.
 - `GET /api/cameras/{camera_id}/snapshot` (`operation_id: get_camera_snapshot`)
   - Returns live JPEG frame (or cached last-good-frame placeholder JPEG with `X-Camera-State: reconnecting` and `X-Last-Seen-Seconds` header so UI never freezes during weak-Wi-Fi drops!).
 - `POST /api/cameras/{camera_id}/reconnect` (`operation_id: reconnect_camera`, **Bearer required**)
@@ -183,6 +195,6 @@
 - `GET /health` (`operation_id: dashboard_health`)
 - `GET /api/health` (`operation_id: get_aggregated_health`) — probes all 6 backend Services concurrently and returns aggregated health + latency.
 - `GET /api/auth/status` (`operation_id: get_auth_status`) — returns `{"auth_configured": bool, "authenticated": bool}` (never exposes token!).
-- `GET /api/prefs` / `PUT /api/prefs` (`operation_id: get_dashboard_prefs` / `update_dashboard_prefs`, `PUT` requires Bearer) — atomic UI preferences (`oled_pixel_shift`, `auto_dim_enabled`, `sleep_layout_compact`, `theme`).
+- `GET /api/prefs` / `PUT /api/prefs` (`operation_id: get_dashboard_prefs` / `update_dashboard_prefs`, `PUT` requires Bearer) — atomic UI preferences (`oled_pixel_shift`, `auto_dim_enabled`, `sleep_layout_compact`, `theme`: `burrow | oled-void | skylight-dusk | obsidian | black`, default `burrow`).
 - `GET /api/agent/tools` (`operation_id: list_hermes_tools`) — returns the strict **Hermes-ready** tool allowlist from `services/home-hermes/tool-allowlist.json` (read tools, scoped-write tools, forbidden capabilities, Bearer auth header template).
 - `GET /api/agent/openapi.json` (`operation_id: get_hermes_openapi`) — returns a unified, filtered **OpenAPI 3.1.0** document containing ONLY the allowlisted **Home Agent** endpoints mapped directly to the Gateway base URL (`http://<primary-host>:8000`), ready to import directly into Hermes!

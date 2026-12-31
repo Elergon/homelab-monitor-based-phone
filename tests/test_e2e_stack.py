@@ -167,7 +167,7 @@ def test_e2e_hermes_ready_live_openapi_aggregation(live_stack):
     tools_resp = client.get("/api/agent/tools")
     assert tools_resp.status_code == 200
     tools_payload = tools_resp.json()
-    assert len(tools_payload["tools"]) == 42
+    assert len(tools_payload["tools"]) == 48
 
     openapi_resp = client.get("/api/agent/openapi.json")
     assert openapi_resp.status_code == 200

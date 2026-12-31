@@ -14,7 +14,9 @@ import json
 import mimetypes
 import os
 import sys
+import threading
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,7 +45,7 @@ READ_ONLY_SIGNALLING_PATHS = {"/go2rtc/api/webrtc"}
 PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 DEFAULT_DIST_DIR = SERVICE_DIR / "dist"
 DEFAULT_ALLOWLIST_PATH = HOME_HERMES_DIR / "tool-allowlist.json"
-SPA_ROUTES = {"", "cctv", "clock", "services", "settings"}
+SPA_ROUTES = {"", "cctv", "clock", "services", "settings", "guide"}
 HOP_BY_HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -62,7 +64,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     "auto_dim_enabled": False,
     "auto_dim_level": 0.72,
     "sleep_layout_compact": True,
-    "theme": "obsidian",
+    "theme": "burrow",
 }
 
 
@@ -76,39 +78,51 @@ def utc_iso(epoch: float | None = None) -> str:
 # Atomic persistence helpers
 # ---------------------------------------------------------------------------
 
+_ATOMIC_LOCK = threading.RLock()
+
+
 def atomic_write_json(path: str | os.PathLike[str], payload: Any) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
     data = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False)
-    try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, target)
+    with _ATOMIC_LOCK:
+        tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}.{threading.get_ident()}")
         try:
-            dir_fd = os.open(str(target.parent), os.O_RDONLY)
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
             try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
+                dir_fd = os.open(str(target.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
             except OSError:
                 pass
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
 
 def read_json(path: str | os.PathLike[str], default: Any = None) -> Any:
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
-        return default
+    with _ATOMIC_LOCK:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                return json.load(handle)
+        except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
+            return default
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +236,7 @@ class DashboardPrefs(BaseModel):
     auto_dim_enabled: bool = False
     auto_dim_level: float = Field(default=0.72, ge=0.1, le=1.0)
     sleep_layout_compact: bool = True
-    theme: Literal["obsidian", "black"] = "obsidian"
+    theme: Literal["burrow", "oled-void", "skylight-dusk", "obsidian", "black"] = "burrow"
 
 
 class DashboardPrefsUpdate(BaseModel):
@@ -231,7 +245,7 @@ class DashboardPrefsUpdate(BaseModel):
     auto_dim_enabled: bool | None = None
     auto_dim_level: float | None = Field(default=None, ge=0.1, le=1.0)
     sleep_layout_compact: bool | None = None
-    theme: Literal["obsidian", "black"] | None = None
+    theme: Literal["burrow", "oled-void", "skylight-dusk", "obsidian", "black"] | None = None
 
 
 class ToolAuthPolicy(BaseModel):
@@ -380,6 +394,24 @@ def create_app(
     started_at = time.monotonic()
     clock = now_fn or time.time
 
+    pooled_proxy_client: httpx.AsyncClient | None = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        nonlocal pooled_proxy_client
+        if upstream_transport is None:
+            pooled_proxy_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=3.0, read=30.0, write=10.0, pool=5.0),
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=24),
+                follow_redirects=False,
+            )
+        try:
+            yield
+        finally:
+            if pooled_proxy_client is not None:
+                await pooled_proxy_client.aclose()
+                pooled_proxy_client = None
+
     app = FastAPI(
         title="Pocket Homelab — Dashboard Gateway",
         description=(
@@ -388,6 +420,7 @@ def create_app(
             "to the six backend Services and go2rtc."
         ),
         version=SERVICE_VERSION,
+        lifespan=lifespan,
     )
     app.state.settings = cfg
     app.state.upstream_transport = upstream_transport
@@ -645,8 +678,18 @@ def create_app(
                 continue
             forwarded_headers[key] = value
         body = await request.body()
-        timeout = httpx.Timeout(connect=3.0, read=30.0, write=10.0, pool=5.0)
-        client = _client(timeout)
+        if upstream_path.startswith("/api/stream.") or upstream_path == "/api/frame.jpeg":
+            timeout = httpx.Timeout(connect=3.0, read=None, write=10.0, pool=5.0)
+            client = _client(timeout)
+            owns_client = True
+        elif pooled_proxy_client is not None:
+            timeout = httpx.Timeout(connect=3.0, read=30.0, write=10.0, pool=5.0)
+            client = pooled_proxy_client
+            owns_client = False
+        else:
+            timeout = httpx.Timeout(connect=3.0, read=30.0, write=10.0, pool=5.0)
+            client = _client(timeout)
+            owns_client = True
         try:
             upstream_request = client.build_request(
                 request.method.upper(),
@@ -656,7 +699,8 @@ def create_app(
             )
             upstream_response = await client.send(upstream_request, stream=True)
         except Exception:  # noqa: BLE001
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             return JSONResponse(
                 status_code=502,
                 content={
@@ -681,7 +725,8 @@ def create_app(
             try:
                 await upstream_response.aclose()
             finally:
-                await client.aclose()
+                if owns_client:
+                    await client.aclose()
             return Response(
                 content=content,
                 status_code=upstream_response.status_code,
@@ -696,7 +741,8 @@ def create_app(
                 try:
                     await upstream_response.aclose()
                 finally:
-                    await client.aclose()
+                    if owns_client:
+                        await client.aclose()
 
         return StreamingResponse(
             _stream_body(),
