@@ -221,7 +221,7 @@ cmd_status() {
 import json, sys
 try:
     b = json.load(sys.stdin)
-    print(f"  Phone Battery        : {b.get(\"percentage\")}% | {b.get(\"temperature\")}°C | {b.get(\"plugged\")} ({b.get(\"status\")})")
+    print("  Phone Battery        :", str(b.get("percentage")) + "% |", str(b.get("temperature")) + "C |", b.get("plugged"), "(" + str(b.get("status")) + ")")
 except Exception:
     pass
 ' || true
