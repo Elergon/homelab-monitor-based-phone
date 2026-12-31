@@ -1259,6 +1259,28 @@ def test_xiongmai_op_playback_download_protocol(tmp_path):
     assert "play-secret-pass" not in json.dumps(claims)
 
 
+def test_xiongmai_0xff01_response_header_and_hevc_media_demux():
+    from adapters.xiongmai_dvrip import demux_xiongmai_media, parse_dvrip_frame
+
+    payload = b'{"Ret":100,"DeviceType ":"IPC"}\n\x00'
+    hdr = HEADER_STRUCT.pack(b"\xff\x01", 0, 49, 0, 0, 0, 1001, len(payload))
+    parsed = parse_dvrip_frame(hdr + payload)
+    assert parsed["session_id"] == 49
+    assert parsed["msg_id"] == 1001
+    assert parsed["json"]["Ret"] == 100
+
+    # Synthetic Xiongmai HEVC (0x53 -> low nibble 3) I-frame + P-frame + info packet
+    nal_i = b"\x00\x00\x00\x01\x40\x01\x0c\x01"
+    nal_p = b"\x00\x00\x00\x01\x02\x01\xaa\xbb"
+    pkt_info = b"\x00\x00\x01\xf9\x0e\x00\x04\x00\x01\x02\x03\x04"
+    pkt_i = b"\x00\x00\x01\xfc\x53\x0c\x20\x44\x00\x00\x00\x00" + len(nal_i).to_bytes(4, "little") + nal_i
+    pkt_p = b"\x00\x00\x01\xfd" + len(nal_p).to_bytes(4, "little") + nal_p
+    es, codec, was_container = demux_xiongmai_media(pkt_info + pkt_i + pkt_p)
+    assert was_container is True
+    assert codec == "hevc"
+    assert es == nal_i + nal_p
+
+
 def test_go2rtc_probe_go2rtc_mocked():
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/streams"
