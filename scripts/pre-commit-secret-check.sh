@@ -52,7 +52,7 @@ for f in $STAGED_FILES; do
 done
 
 # 3. Scan staged diff content for high-risk secret patterns
-DIFF_ADDED="$(git diff --cached -U0 -- . ':!scripts/pre-commit-secret-check.sh' | grep -E '^\+[^+]' || true)"
+DIFF_ADDED="$(git diff --cached -U0 -- . ':!scripts/pre-commit-secret-check.sh' | grep -E '^\+[^+]' | sed 's/^+//' || true)"
 
 check_pattern() {
   LABEL="$1"
@@ -83,8 +83,8 @@ fi
 
 # Check for non-placeholder sensitive env assignments in tracked files
 SECRET_ASSIGNMENTS="$(printf '%s\n' "$DIFF_ADDED" \
-  | grep -E '^\+\s*(API_BEARER_TOKEN|HOME_WIFI_PASSWORD|CAMERA_PASSWORD|OPENCODE_GO_MODELS_API_KEY|TAILSCALE_AUTHKEY|TELEGRAM_BOT_TOKEN)=' \
-  | grep -E -v '=(CHANGE_ME|your_|placeholder|example|test-|dummy|""|$)' \
+  | grep -E '^\s*(API_BEARER_TOKEN|HOME_WIFI_PASSWORD|CAMERA_PASSWORD|OPENCODE_GO_MODELS_API_KEY|TAILSCALE_AUTHKEY|TELEGRAM_BOT_TOKEN)=' \
+  | grep -E -v '=(CHANGE_ME|your_|<your-|placeholder|example|test-|dummy|""|$)' \
   || true)"
 if [ -n "$SECRET_ASSIGNMENTS" ]; then
   printf "${RED}[BLOCKED]${NC} Non-placeholder secret assignment detected:\n%s\n" "$SECRET_ASSIGNMENTS"

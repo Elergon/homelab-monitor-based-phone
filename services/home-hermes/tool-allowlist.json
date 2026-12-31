@@ -1,0 +1,356 @@
+{
+  "schema_version": "1.0.0",
+  "gateway_base_url_template": "http://<primary-host-ip>:8000",
+  "auth": {
+    "read_methods": ["GET"],
+    "write_methods": ["POST", "PUT", "PATCH", "DELETE"],
+    "header": "Authorization",
+    "scheme": "Bearer"
+  },
+  "forbidden_capabilities": [
+    "arbitrary_shell_execution",
+    "host_filesystem_browsing",
+    "dotenv_secret_modification",
+    "personal_agent_control",
+    "paperclip_control",
+    "external_unallowlisted_http"
+  ],
+  "tools": [
+    {
+      "operation_id": "get_aggregated_health",
+      "method": "GET",
+      "path": "/api/health",
+      "service": "dashboard",
+      "access": "read",
+      "description": "Read aggregated health and latency for all six backend Services from the Dashboard Gateway."
+    },
+    {
+      "operation_id": "get_system_telemetry",
+      "method": "GET",
+      "path": "/api/system/telemetry",
+      "service": "sys-monitor",
+      "access": "read",
+      "description": "Read Primary Host battery, Thermal Guard state, memory, storage, uptime, and host model telemetry."
+    },
+    {
+      "operation_id": "list_thermal_events",
+      "method": "GET",
+      "path": "/api/system/thermal-events",
+      "service": "sys-monitor",
+      "access": "read",
+      "description": "List recent Thermal Guard warning and critical events recorded on the Primary Host."
+    },
+    {
+      "operation_id": "get_cache_quotas",
+      "method": "GET",
+      "path": "/api/system/caches",
+      "service": "sys-monitor",
+      "access": "read",
+      "description": "Read Cache Quota disk usage versus configured budgets for logs, CCTV cache, temp, and snapshots."
+    },
+    {
+      "operation_id": "get_screen_timeout",
+      "method": "GET",
+      "path": "/api/display/timeout",
+      "service": "sys-monitor",
+      "access": "read",
+      "description": "Read current Screen Timeout, baseline timeout, Keep Awake Window status, and ADB permission readiness."
+    },
+    {
+      "operation_id": "list_registered_services",
+      "method": "GET",
+      "path": "/api/registry/services",
+      "service": "service-registry",
+      "access": "read",
+      "description": "List Service Registry entries enriched with the latest Service Probe result."
+    },
+    {
+      "operation_id": "get_service_probes_status",
+      "method": "GET",
+      "path": "/api/probes/status",
+      "service": "service-registry",
+      "access": "read",
+      "description": "Read grouped Service Cluster summaries and Primary, Intermittent, and Worker Host power states."
+    },
+    {
+      "operation_id": "get_clock_status",
+      "method": "GET",
+      "path": "/api/clock/now",
+      "service": "clock-service",
+      "access": "read",
+      "description": "Read current server UTC/local time, next Clock Alarm, active Timers, and ringing alarm/timer IDs."
+    },
+    {
+      "operation_id": "list_clock_alarms",
+      "method": "GET",
+      "path": "/api/alarms",
+      "service": "clock-service",
+      "access": "read",
+      "description": "List all persisted Clock Alarms with repeat days and next trigger times."
+    },
+    {
+      "operation_id": "list_timers",
+      "method": "GET",
+      "path": "/api/timers",
+      "service": "clock-service",
+      "access": "read",
+      "description": "List Timers with absolute UTC expiration timestamps, live remaining seconds, and status."
+    },
+    {
+      "operation_id": "get_network_summary",
+      "method": "GET",
+      "path": "/api/network/summary",
+      "service": "net-monitor",
+      "access": "read",
+      "description": "Read LAN IP, Wi-Fi SSID label, WAN status, rolling 24h uptime, latency, packet loss, LAN Sweep count, and latest speedtest."
+    },
+    {
+      "operation_id": "get_connectivity_blackbox",
+      "method": "GET",
+      "path": "/api/network/blackbox",
+      "service": "net-monitor",
+      "access": "read",
+      "description": "Read Connectivity Blackbox WAN samples, exact ISP outage history, and rolling reliability statistics."
+    },
+    {
+      "operation_id": "get_lan_sweep",
+      "method": "GET",
+      "path": "/api/network/lan-sweep",
+      "service": "net-monitor",
+      "access": "read",
+      "description": "Read the latest active LAN Sweep timestamp, subnet, method, connected device count, and active IPs."
+    },
+    {
+      "operation_id": "get_home_wifi_qr",
+      "method": "GET",
+      "path": "/api/wifi/qr",
+      "service": "net-monitor",
+      "access": "read",
+      "description": "Read the Home Wi-Fi QR SVG and redacted Wi-Fi URI without exposing the plaintext Wi-Fi password."
+    },
+    {
+      "operation_id": "list_cameras",
+      "method": "GET",
+      "path": "/api/cameras",
+      "service": "cctv-bridge",
+      "access": "read",
+      "description": "List configured Camera Feeds with state, active profile, and gateway-relative go2rtc proxy stream URLs."
+    },
+    {
+      "operation_id": "get_camera_status",
+      "method": "GET",
+      "path": "/api/cameras/{camera_id}/status",
+      "service": "cctv-bridge",
+      "access": "read",
+      "description": "Read detailed camera reconnect backoff state, Sub-Stream warm status, signal drop count, and last-good snapshot timestamp."
+    },
+    {
+      "operation_id": "list_camera_recordings",
+      "method": "GET",
+      "path": "/api/cameras/{camera_id}/recordings",
+      "service": "cctv-bridge",
+      "access": "read",
+      "description": "List SD-card Recording Timeline segments for a date from the configured CameraAdapter."
+    },
+    {
+      "operation_id": "get_backup_status",
+      "method": "GET",
+      "path": "/api/backups/status",
+      "service": "backup-sync",
+      "access": "read",
+      "description": "Read overall backup health, staleness flag, snapshot count and storage bytes, targets, recent runs, and agent sync revision."
+    },
+    {
+      "operation_id": "list_backup_schedules",
+      "method": "GET",
+      "path": "/api/backups/schedules",
+      "service": "backup-sync",
+      "access": "read",
+      "description": "List all Backup Schedules including the three built-in presets that start inactive by default."
+    },
+    {
+      "operation_id": "list_portable_snapshots",
+      "method": "GET",
+      "path": "/api/backups/snapshots",
+      "service": "backup-sync",
+      "access": "read",
+      "description": "List locally staged Portable Snapshot archives with size, SHA-256 checksum, timestamp, and manifest sections."
+    },
+    {
+      "operation_id": "get_backup_agent_sync",
+      "method": "GET",
+      "path": "/api/backups/agent-sync",
+      "service": "backup-sync",
+      "access": "read",
+      "description": "Read canonical 2-way Dashboard and Home Agent backup sync revision and exact Backup Schedule state."
+    },
+    {
+      "operation_id": "create_clock_alarm",
+      "method": "POST",
+      "path": "/api/alarms",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Create a new Clock Alarm with optional repeat days and one-way Samsung Clock mirroring."
+    },
+    {
+      "operation_id": "update_clock_alarm",
+      "method": "PATCH",
+      "path": "/api/alarms/{alarm_id}",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Update an existing Clock Alarm label, time, repeat days, enabled state, sound, or mirror setting."
+    },
+    {
+      "operation_id": "delete_clock_alarm",
+      "method": "DELETE",
+      "path": "/api/alarms/{alarm_id}",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Delete a persisted Clock Alarm and stop ringing if it is currently active."
+    },
+    {
+      "operation_id": "dismiss_clock_alarm",
+      "method": "POST",
+      "path": "/api/alarms/{alarm_id}/dismiss",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Stop ringing audio and clear notification for a ringing Clock Alarm."
+    },
+    {
+      "operation_id": "snooze_clock_alarm",
+      "method": "POST",
+      "path": "/api/alarms/{alarm_id}/snooze",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Snooze a Clock Alarm by storing an absolute UTC snoozed_until_utc deadline."
+    },
+    {
+      "operation_id": "create_timer",
+      "method": "POST",
+      "path": "/api/timers",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Create a countdown Timer persisted with an absolute UTC expiration timestamp."
+    },
+    {
+      "operation_id": "pause_timer",
+      "method": "POST",
+      "path": "/api/timers/{timer_id}/pause",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Pause a running Timer while preserving its remaining seconds."
+    },
+    {
+      "operation_id": "resume_timer",
+      "method": "POST",
+      "path": "/api/timers/{timer_id}/resume",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Resume a paused Timer by recomputing its absolute UTC expiration timestamp."
+    },
+    {
+      "operation_id": "dismiss_timer",
+      "method": "POST",
+      "path": "/api/timers/{timer_id}/dismiss",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Stop ringing audio for a ringing Timer and mark it completed."
+    },
+    {
+      "operation_id": "delete_timer",
+      "method": "DELETE",
+      "path": "/api/timers/{timer_id}",
+      "service": "clock-service",
+      "access": "write",
+      "description": "Delete a Timer and stop ringing if it is active."
+    },
+    {
+      "operation_id": "run_speedtest",
+      "method": "POST",
+      "path": "/api/network/speedtest",
+      "service": "net-monitor",
+      "access": "write",
+      "description": "Run a rate-limited on-demand WAN speedtest and persist the result in network.db."
+    },
+    {
+      "operation_id": "trigger_lan_sweep",
+      "method": "POST",
+      "path": "/api/network/lan-sweep/run",
+      "service": "net-monitor",
+      "access": "write",
+      "description": "Run an on-demand active LAN Sweep respecting Thermal Guard and a short rate limit."
+    },
+    {
+      "operation_id": "purge_caches",
+      "method": "POST",
+      "path": "/api/system/caches/purge",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Prune logs and cache files FIFO within Cache Quota scopes safely."
+    },
+    {
+      "operation_id": "set_screen_timeout",
+      "method": "POST",
+      "path": "/api/display/timeout",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Set and atomically persist the Primary Host baseline Screen Timeout."
+    },
+    {
+      "operation_id": "extend_keep_awake",
+      "method": "POST",
+      "path": "/api/display/keep-awake",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Start or extend a temporary Keep Awake Window with automatic baseline restoration."
+    },
+    {
+      "operation_id": "cancel_keep_awake",
+      "method": "POST",
+      "path": "/api/display/keep-awake/cancel",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Cancel the active Keep Awake Window and immediately restore the baseline Screen Timeout."
+    },
+    {
+      "operation_id": "update_backup_schedule",
+      "method": "PUT",
+      "path": "/api/backups/schedules/{schedule_id}",
+      "service": "backup-sync",
+      "access": "write",
+      "description": "Update a Backup Schedule atomically in SQLite and increment agent_sync_revision."
+    },
+    {
+      "operation_id": "push_backup_agent_sync",
+      "method": "POST",
+      "path": "/api/backups/agent-sync",
+      "service": "backup-sync",
+      "access": "write",
+      "description": "Push Home Agent Backup Schedule updates with optimistic expected_revision conflict checking."
+    },
+    {
+      "operation_id": "run_backup_now",
+      "method": "POST",
+      "path": "/api/backups/run",
+      "service": "backup-sync",
+      "access": "write",
+      "description": "Build a Portable Snapshot, attempt target sync, and enforce rolling retention for a Backup Schedule."
+    },
+    {
+      "operation_id": "wake_main_pc",
+      "method": "POST",
+      "path": "/api/wol/main-pc",
+      "service": "net-monitor",
+      "access": "write",
+      "description": "Send a standard 102-byte Wake-on-LAN magic packet to the Main PC Worker Host."
+    },
+    {
+      "operation_id": "reconnect_camera",
+      "method": "POST",
+      "path": "/api/cameras/{camera_id}/reconnect",
+      "service": "cctv-bridge",
+      "access": "write",
+      "description": "Trigger an immediate camera adapter reconnect and go2rtc stream refresh."
+    }
+  ]
+}

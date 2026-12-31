@@ -1,0 +1,237 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --nav-width: 76px;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background: #07090d;
+}
+
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
+  color: #f1f5f9;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sleep Layout: slim fixed bottom tabs on portrait phones; slim fixed left rail on landscape/desktop. */
+.app-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background:
+    radial-gradient(1100px 520px at 85% -10%, rgba(45, 212, 191, 0.08), transparent 60%),
+    radial-gradient(800px 500px at -10% 110%, rgba(52, 211, 153, 0.05), transparent 60%),
+    #07090d;
+}
+
+.nav-rail {
+  position: fixed;
+  z-index: 40;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 68px;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: space-around;
+  gap: 2px;
+  border-top: 1px solid #222b3d;
+  background: rgba(11, 14, 20, 0.96);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  backdrop-filter: blur(12px);
+}
+
+.nav-item {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border-radius: 12px;
+  color: #94a3b8;
+  font-size: 10px;
+  line-height: 1;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nav-item:hover {
+  color: #f1f5f9;
+  background: rgba(26, 34, 50, 0.65);
+}
+
+.nav-item.active {
+  color: #2dd4bf;
+  background: rgba(45, 212, 191, 0.1);
+}
+
+.main-area {
+  min-width: 0;
+  flex: 1;
+  padding: 14px 14px calc(88px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 640px), (orientation: landscape) and (max-height: 520px) {
+  .nav-rail {
+    top: 0;
+    bottom: 0;
+    right: auto;
+    width: 76px;
+    height: 100vh;
+    height: 100dvh;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 8px;
+    border-top: 0;
+    border-right: 1px solid #222b3d;
+    padding: 14px 8px;
+    overflow-y: auto;
+  }
+
+  .nav-item {
+    flex: 0 0 auto;
+    height: 58px;
+    padding: 6px 2px;
+  }
+
+  .nav-brand,
+  .nav-auth {
+    display: flex;
+  }
+
+  .main-area {
+    padding: 20px 22px 24px calc(76px + 22px);
+  }
+}
+
+@media (max-width: 500px) {
+  .main-area {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
+
+/* OLED pixel-shift drift after 5 minutes awake */
+.oled-drift {
+  animation: oled-drift 180s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes oled-drift {
+  0% {
+    transform: translate3d(-2px, -1px, 0);
+  }
+  25% {
+    transform: translate3d(2px, 1px, 0);
+  }
+  50% {
+    transform: translate3d(1px, -2px, 0);
+  }
+  75% {
+    transform: translate3d(-1px, 2px, 0);
+  }
+  100% {
+    transform: translate3d(2px, -1px, 0);
+  }
+}
+
+.card {
+  min-width: 0;
+  border-radius: 18px;
+  border: 1px solid #222b3d;
+  background: linear-gradient(180deg, rgba(18, 23, 34, 0.98), rgba(15, 19, 28, 0.98));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.24);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  border: 1px solid #2b3750;
+  background: #1a2232;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+input,
+select,
+textarea,
+button {
+  font: inherit;
+}
+
+input[type='date'],
+input[type='time'] {
+  color-scheme: dark;
+}
+
+input,
+select,
+textarea {
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid #2b3750;
+  background: #1a2232;
+  color: #f1f5f9;
+  padding: 8px 10px;
+  outline: none;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: #2dd4bf;
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.16);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  background: #2b3750;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.qr-card svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 240px;
+  margin: 0 auto;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

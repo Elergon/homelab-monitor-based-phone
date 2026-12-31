@@ -1,0 +1,19 @@
+{
+  "name": "Pocket Homelab",
+  "short_name": "Homelab",
+  "description": "Local-first obsidian-dark homelab command center for the Primary Host.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07090D",
+  "theme_color": "#07090D",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
