@@ -28,7 +28,7 @@ export interface DashboardPrefs {
   auto_dim_enabled: boolean;
   auto_dim_level: number;
   sleep_layout_compact: boolean;
-  theme: 'burrow' | 'oled-void' | 'skylight-dusk' | 'obsidian' | 'black';
+  theme: 'burrow' | 'oled-void' | 'burrow-parchment' | 'skylight-dusk' | 'obsidian' | 'black';
 }
 
 export interface ToolDefinition {

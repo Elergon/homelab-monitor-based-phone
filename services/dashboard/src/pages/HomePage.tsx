@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { useApp } from '../AppContext';
 import { Icon } from '../components/Icon';
@@ -7,7 +7,6 @@ import { ApiError, apiGet, apiSend, fetchCameraSnapshot } from '../lib/api';
 import { copyText } from '../lib/clipboard';
 import { formatDuration, formatTimeOfDay } from '../lib/format';
 import type {
-  AuthStatus,
   BackupStatus,
   BatteryGuardStatus,
   CameraListResponse,
@@ -32,20 +31,54 @@ const CORE_ROUTES: Record<string, string> = {
   'backup-sync': '/settings',
 };
 
-function hostShortLabel(host: RegisteredService['host']): string {
-  if (host === 'primary') return 'A51';
-  if (host === 'intermittent') return 'Media Laptop';
-  return 'Main PC';
+const MONOGRAMS: Record<string, string> = {
+  dashboard: 'D',
+  'cctv-bridge': 'CV',
+  'clock-service': 'CL',
+  'net-monitor': 'NW',
+  'sys-monitor': 'SY',
+  'backup-sync': 'BK',
+  'phoneshare-hub': 'PS',
+  'media-laptop-immich': 'IM',
+  'media-laptop-samba': 'SM',
+  'main-pc-host': 'PC',
+  'personal-agent': 'PA',
+  paperclip: 'PP',
+};
+
+function monogramFor(service: RegisteredService): string {
+  const known = MONOGRAMS[service.id];
+  if (known) return known;
+  const lowerId = service.id.toLowerCase();
+  if (lowerId.includes('phoneshare')) return 'PS';
+  if (lowerId.includes('immich')) return 'IM';
+  if (lowerId.includes('samba')) return 'SM';
+  if (lowerId.includes('main-pc')) return 'PC';
+  const words = service.name.trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  const cleaned = (words[0] || '?').replace(/[^A-Za-z0-9]/g, '');
+  return cleaned.slice(0, 2).toUpperCase() || '?';
 }
 
-function clusterAccent(cluster: RegisteredService['cluster']): string {
-  if (cluster === 'apps') return 'var(--cat-apps)';
-  if (cluster === 'info') return 'var(--cat-info)';
-  return 'var(--cat-services)';
+function categoryPalette(cluster: RegisteredService['cluster']): { fg: string; bg: string } {
+  if (cluster === 'apps') return { fg: 'var(--cat-apps)', bg: 'var(--cat-apps-bg)' };
+  if (cluster === 'info') return { fg: 'var(--cat-info)', bg: 'var(--cat-info-bg)' };
+  return { fg: 'var(--cat-services)', bg: 'var(--cat-services-bg)' };
 }
 
-function serviceStateText(service: RegisteredService): string {
+function serviceRingColor(service: RegisteredService): string {
+  if (service.state === 'online' || service.online) return 'var(--status-ok)';
+  if (service.state === 'offline_expected' || service.intermittent_expected_offline) return 'var(--border-strong)';
+  if (service.state === 'offline') return 'var(--status-danger)';
+  return 'var(--border-strong)';
+}
+
+function serviceSubtitle(service: RegisteredService): string {
+  const external = Boolean(service.open_url) && service.id !== 'dashboard';
   if (service.state === 'online' || service.online) {
+    if (external) return 'Open ↗';
     return service.latency_ms !== null && service.latency_ms !== undefined
       ? `${Math.round(service.latency_ms)}ms`
       : 'Online';
@@ -55,23 +88,24 @@ function serviceStateText(service: RegisteredService): string {
   return '…';
 }
 
-function serviceStateDotColor(service: RegisteredService): string {
-  if (service.state === 'online' || service.online) return 'var(--status-ok)';
-  if (service.state === 'offline_expected' || service.intermittent_expected_offline) return 'var(--ink-muted)';
-  if (service.state === 'offline') return 'var(--status-danger)';
+function hostDotColor(host: { state: string; expected_offline?: boolean } | undefined): string {
+  if (!host) return 'var(--ink-muted)';
+  if (host.state === 'online') return 'var(--status-ok)';
+  if (host.expected_offline || host.state === 'offline_expected') return 'var(--ink-muted)';
+  if (host.state === 'offline') return 'var(--status-danger)';
   return 'var(--ink-muted)';
 }
 
-function hostSummaryText(host: { state: string; expected_offline?: boolean } | undefined): string {
-  if (!host) return 'Unknown';
-  if (host.state === 'online') return 'Online';
-  if (host.expected_offline || host.state === 'offline_expected') return 'Normal Off';
-  if (host.state === 'offline') return 'Offline';
-  return 'Unknown';
+function formatInDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  if (hours > 0) return `in ${hours}h ${minutes}m`;
+  return `in ${minutes}m`;
 }
 
 export function HomePage() {
-  const { navigate, notify, openAuthModal } = useApp();
+  const { navigate, notify } = useApp();
   const [summary, setSummary] = useState<NetworkSummary | null>(null);
   const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   const [display, setDisplay] = useState<DisplayStatus | null>(null);
@@ -83,7 +117,6 @@ export function HomePage() {
   const [batteryGuard, setBatteryGuard] = useState<BatteryGuardStatus | null>(null);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [services, setServices] = useState<RegisteredService[]>([]);
-  const [authStatus, setAuthStatus] = useState<AuthStatus>({ auth_configured: false, authenticated: false });
   const [now, setNow] = useState(() => new Date());
   const [errors, setErrors] = useState<string[]>([]);
   const [filter, setFilter] = useState<LauncherFilter>('all');
@@ -111,7 +144,6 @@ export function HomePage() {
       ['batteryGuard', apiGet<BatteryGuardStatus>('/api/system/battery-guard')],
       ['backups', apiGet<BackupStatus>('/api/backups/status')],
       ['services', apiGet<ServiceListResponse>('/api/registry/services')],
-      ['auth', apiGet<AuthStatus>('/api/auth/status')],
     ] as const;
     const results = await Promise.allSettled(calls.map(([, promise]) => promise));
     const failed: string[] = [];
@@ -136,7 +168,7 @@ export function HomePage() {
             .filter((item) => item.enabled)
             .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
           setServices(list);
-        } else if (key === 'auth') setAuthStatus(result.value as AuthStatus);
+        }
       } else {
         failed.push(key);
       }
@@ -192,31 +224,27 @@ export function HomePage() {
 
   const serverNowEpoch = Date.now() / 1000 + clockOffset;
 
-  const keepAwakeRemaining = useMemo(() => {
-    if (!display?.keep_awake_active) return 0;
-    const elapsed = (Date.now() - displayFetchedAt) / 1000;
-    return Math.max(0, display.keep_awake_remaining_seconds - elapsed);
-  }, [display, displayFetchedAt, now]);
+  const activeTimer = useMemo(
+    () => clockNow?.active_timers.find((item) => item.status === 'running' || item.status === 'ringing') || null,
+    [clockNow]
+  );
 
-  const nextAlarmText = useMemo(() => {
+  const timerRemaining = useMemo(() => {
+    if (!activeTimer) return 0;
+    if (activeTimer.status === 'ringing') return 0;
+    return Math.max(0, activeTimer.expires_at_utc - serverNowEpoch);
+  }, [activeTimer, serverNowEpoch]);
+
+  const nextAlarmRow = useMemo(() => {
     if (!clockNow?.next_alarm || clockNow.next_alarm_at_utc === null) return null;
     const alarm = clockNow.next_alarm;
     const remaining = Math.max(0, clockNow.next_alarm_at_utc - serverNowEpoch);
     return {
-      title: `${formatTimeOfDay(alarm.hour, alarm.minute)} ${alarm.label}`,
-      detail: `in ${formatDuration(remaining)}`,
+      time: formatTimeOfDay(alarm.hour, alarm.minute),
+      label: alarm.label,
+      detail: formatInDuration(remaining),
     };
   }, [clockNow, serverNowEpoch]);
-
-  const activeTimerText = useMemo(() => {
-    const timer = clockNow?.active_timers.find((item) => item.status === 'running' || item.status === 'ringing');
-    if (!timer) return null;
-    if (timer.status === 'ringing') return { title: `${timer.label} ringing`, detail: 'Timer' };
-    const remaining = Math.max(0, timer.expires_at_utc - serverNowEpoch);
-    return { title: `${timer.label} ${formatDuration(remaining)}`, detail: 'Active Timer' };
-  }, [clockNow, serverNowEpoch]);
-
-  const ribbonClockPill = activeTimerText || nextAlarmText || { title: 'No alarms', detail: '' };
 
   const extendKeepAwake = async () => {
     setBusy(true);
@@ -288,7 +316,7 @@ export function HomePage() {
         type: 'svg',
         margin: 1,
         width: 220,
-        color: { dark: '#08090b', light: '#ffffff' },
+        color: { dark: '#241b16', light: '#ffffff' },
       });
       setTileQrModal({ name: service.name, url: service.open_url, svg });
     } catch {
@@ -305,25 +333,6 @@ export function HomePage() {
     notify(ok ? 'Wi-Fi SSID copied.' : 'Copy unavailable; select the SSID manually.', ok ? 'ok' : 'warn');
   };
 
-  const thermal = telemetry?.thermal_guard;
-  const thermalAlert = thermal?.state === 'warning' || thermal?.state === 'critical';
-  const guardActive = Boolean(
-    batteryGuard &&
-      (batteryGuard.current_tier !== 'normal' || batteryGuard.manual_start_required || batteryGuard.tier !== 'normal')
-  );
-  const guardAlert = Boolean(
-    batteryGuard && (guardActive || batteryGuard.current_tier === 'tier2_stop_all' || batteryGuard.current_tier === 'tier3_shutdown')
-  );
-
-  const weekdayShort = now.toLocaleDateString([], { weekday: 'short' }).toUpperCase();
-  const dayMonth = `${now.getDate()} ${now.toLocaleDateString([], { month: 'short' }).toUpperCase()}`;
-  const timeText = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  const secondsText = String(now.getSeconds()).padStart(2, '0');
-  const wanLatency =
-    summary?.avg_latency_ms !== null && summary?.avg_latency_ms !== undefined
-      ? `${Math.round(summary.avg_latency_ms)}ms`
-      : summary?.wan_status || 'unknown';
-
   const filteredServices = useMemo(() => {
     if (filter === 'apps') return services.filter((item) => item.cluster === 'apps');
     if (filter === 'services') return services.filter((item) => item.cluster === 'services');
@@ -333,7 +342,7 @@ export function HomePage() {
 
   const onlineServices = services.filter((item) => item.state === 'online' || item.online).length;
 
-  const handleTileClick = (service: RegisteredService) => {
+  const handleMedallionClick = (service: RegisteredService) => {
     const coreRoute = CORE_ROUTES[service.id];
     if (coreRoute) {
       navigate(coreRoute);
@@ -352,156 +361,193 @@ export function HomePage() {
         : batteryGuard?.current_tier === 'tier1_shed'
           ? 'TIER 1'
           : 'OK';
+  const guardActive = Boolean(
+    batteryGuard &&
+      (batteryGuard.current_tier !== 'normal' ||
+        batteryGuard.manual_start_required ||
+        batteryGuard.tier === 'tier2_stop_all' ||
+        batteryGuard.tier === 'tier3_shutdown')
+  );
   const guardPillText = batteryGuard
-    ? `Guard: ${Math.round(batteryGuard.tier1_shed_percent)}/${Math.round(batteryGuard.tier2_stop_all_percent)}/${Math.round(batteryGuard.tier3_shutdown_percent)} ${guardTierLabel}`
-    : 'Guard: 65/50/40 OK';
+    ? `Guard ${Math.round(batteryGuard.tier1_shed_percent)}/${Math.round(batteryGuard.tier2_stop_all_percent)}/${Math.round(batteryGuard.tier3_shutdown_percent)} ${guardTierLabel}`
+    : 'Guard 65/50/40 OK';
 
-  const primaryHost = probeStatus?.hosts.intermittent;
-  const workerHost = probeStatus?.hosts.worker;
   const backupText = backupStatus
     ? backupStatus.enabled_count === 0
-      ? 'Inactive — Setup in Settings'
+      ? 'Inactive — Setup'
       : backupStatus.stale
         ? `Stale · ${backupStatus.snapshot_count} snapshots`
         : `Fresh · ${backupStatus.snapshot_count} snapshots`
-    : 'Loading backups…';
+    : 'Loading…';
 
-  const authPillLabel = authStatus.authenticated ? 'Unlocked' : 'Read-only';
+  const agendaCount = (activeTimer ? 1 : 0) + 2;
+  const thermalState = telemetry?.thermal_guard.state || 'ok';
+  const freeRamGb = telemetry ? telemetry.memory.available_mb / 1024 : null;
+  const intermittentHost = probeStatus?.hosts.intermittent;
+  const workerHost = probeStatus?.hosts.worker;
+  const wanStatus = summary?.wan_status || 'unknown';
+  const wanLatency =
+    summary?.avg_latency_ms !== null && summary?.avg_latency_ms !== undefined
+      ? `${Math.round(summary.avg_latency_ms)}ms`
+      : wanStatus;
+  const keepAwakeActive = Boolean(display?.keep_awake_active);
 
   return (
-    <div className="home-shell min-w-0">
+    <div className="burrow-home min-w-0">
       {errors.length > 0 && <ErrorNote message={errors[0]} onRetry={() => void load()} />}
 
-      {/* Ultra-slim 36px Skylight Command Ribbon */}
-      <div className="home-command-ribbon min-w-0">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-tile px-2.5 py-1">
-            <span className="rounded-md bg-amber/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-amber">
-              {weekdayShort}
-            </span>
-            <span className="whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums text-ink">
-              {dayMonth}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-baseline whitespace-nowrap font-mono text-lg font-bold tabular-nums tracking-tight text-ink sm:text-xl">
-            <span>{timeText}</span>
-            <span className="ml-0.5 text-[10px] font-medium text-muted">:{secondsText}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/clock')}
-            className="inline-flex min-w-0 max-w-[210px] shrink items-center gap-1.5 rounded-full border border-line bg-tile px-2.5 py-1 text-[11px] font-semibold text-catClock hover:bg-surface2"
-            title="Open Clock & Alarms"
-          >
-            <Icon name="bell" size={12} className="shrink-0" />
-            <span className="truncate">{ribbonClockPill.title}</span>
-            {ribbonClockPill.detail && (
-              <span className="hidden shrink-0 font-mono text-[10px] font-normal tabular-nums text-muted xl:inline">
-                {ribbonClockPill.detail}
-              </span>
-            )}
-          </button>
-        </div>
-
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void openWifiQr()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-tile px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface2"
-            title="Home Wi-Fi QR & ISP status"
-          >
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{
-                background:
-                  summary?.wan_status === 'online'
-                    ? 'var(--status-ok)'
-                    : summary?.wan_status === 'degraded'
-                      ? 'var(--status-warn)'
-                      : 'var(--status-danger)',
-              }}
-            />
-            <span className={`font-mono tabular-nums ${summary?.wan_status === 'online' ? 'text-emerald' : 'text-amber'}`}>
-              WAN {wanLatency}
-            </span>
-            <Icon name="qr" size={12} className="text-muted" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('/settings')}
-            className="inline-flex min-w-0 shrink-0 items-center gap-1.5 rounded-full border border-line bg-tile px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface2"
-            title="Battery, Thermal Guard & Battery Guard"
-          >
-            <Icon name="battery" size={12} className="text-muted" />
-            <span className="whitespace-nowrap font-mono tabular-nums">
-              {telemetry
-                ? `${telemetry.battery.percentage.toFixed(0)}% · ${telemetry.battery.temperature_c.toFixed(1)}°C`
-                : '— · —'}
-            </span>
-            {guardAlert && (
-              <span className="rounded-full bg-amber/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber">
-                {guardTierLabel}
-              </span>
-            )}
-            {thermalAlert && (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
-                  thermal?.state === 'critical' ? 'bg-rose/15 text-rose' : 'bg-amber/15 text-amber'
-                }`}
-              >
-                {thermal?.state === 'critical' ? 'Thermal!' : 'Warm'}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void extendKeepAwake()}
-            disabled={busy}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-tile px-2.5 py-1 text-[11px] font-semibold text-catClock hover:bg-surface2"
-            title="Extend Keep Awake Window by +10 minutes"
-          >
-            <Icon name="zap" size={12} />
-            <span className="whitespace-nowrap font-mono tabular-nums">
-              +10m{display?.keep_awake_active ? ` · ${formatDuration(keepAwakeRemaining)}` : ''}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openAuthModal()}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-              authStatus.authenticated
-                ? 'border-emerald/30 bg-emerald/10 text-emerald'
-                : 'border-line2 bg-surface2 text-muted'
-            }`}
-            title="Bearer token status"
-          >
-            <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={12} />
-            <span>{authPillLabel}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="home-bento min-w-0">
-        {/* LEFT HERO: All Apps & Services Skylight Launcher Board */}
-        <section className="skylight-panel home-left-panel min-w-0 p-2">
-          <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-ink">{'Apps & Services'}</h2>
-              <span className="rounded-full border border-line bg-tile px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-muted">
-                {onlineServices}/{services.length} online
-              </span>
+      <div className="burrow-home-grid">
+        {/* LEFT COLUMN: TODAY agenda + CONNECTIVITY & POWER */}
+        <div className="burrow-col">
+          <section className="burrow-card burrow-card-compact burrow-today-card flex min-w-0 flex-col p-2.5 sm:p-3">
+            <div className="mb-2 flex min-w-0 items-center justify-between gap-2">
+              <h2 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">TODAY</h2>
+              <span className="font-mono text-[10px] tabular-nums text-faint">{agendaCount} items</span>
             </div>
-            <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+            <div className="burrow-today-list min-w-0 flex-1 space-y-1.5">
+              {activeTimer && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/clock')}
+                  className="flex w-full min-w-0 items-start gap-2 rounded-lg border border-line bg-tile px-2 py-1.5 text-left hover:bg-surface2"
+                >
+                  <span className="w-12 shrink-0 pt-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber">
+                    NOW
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="mb-0.5 inline-block rounded bg-amber/15 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-amber">
+                      HAPPENING NOW
+                    </span>
+                    <span className="font-editorial block truncate text-[13px] font-semibold text-ink">
+                      {activeTimer.label}
+                    </span>
+                    <span className="block font-mono text-[10px] tabular-nums text-muted">
+                      {activeTimer.status === 'ringing' ? 'Timer ringing' : formatDuration(timerRemaining)}
+                    </span>
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => navigate('/clock')}
+                className="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-tile"
+              >
+                <span className="w-12 shrink-0 pt-0.5 font-mono text-[10px] font-semibold tabular-nums text-catClock">
+                  {nextAlarmRow ? nextAlarmRow.time : '--:--'}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="font-editorial block truncate text-[13px] font-semibold text-ink">
+                    {nextAlarmRow ? nextAlarmRow.label : 'No alarms — tap Clock'}
+                  </span>
+                  {nextAlarmRow && (
+                    <span className="block font-mono text-[10px] tabular-nums text-muted">{nextAlarmRow.detail}</span>
+                  )}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/settings')}
+                className="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-tile"
+              >
+                <span className="w-12 shrink-0 pt-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-catServices">
+                  BACKUP
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="font-editorial block truncate text-[13px] font-semibold text-ink">
+                    {backupText}
+                  </span>
+                  <span className="block font-mono text-[10px] text-muted">Portable Snapshots</span>
+                </span>
+              </button>
+            </div>
+          </section>
+
+          <section className="burrow-card burrow-card-compact burrow-connectivity-card flex min-w-0 flex-col gap-2 p-2.5 sm:p-3">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{
+                    background:
+                      wanStatus === 'online'
+                        ? 'var(--status-ok)'
+                        : wanStatus === 'degraded'
+                          ? 'var(--status-warn)'
+                          : 'var(--status-danger)',
+                  }}
+                />
+                <span className="whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums text-ink">
+                  WAN {wanLatency}
+                </span>
+                <span className="whitespace-nowrap font-mono text-[10px] tabular-nums text-muted">
+                  {summary ? `${summary.lan_device_count} LAN devices` : '— LAN devices'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void openWifiQr()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-tile px-2 py-0.5 text-[10px] font-semibold text-ink hover:bg-surface2"
+              >
+                <Icon name="qr" size={11} className="text-catClock" />
+                Wi-Fi QR
+              </button>
+            </div>
+
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-t border-line pt-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={`inline-flex min-w-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    guardActive ? 'border-amber/40 bg-amber/15 text-amber' : 'border-line bg-tile text-ink'
+                  }`}
+                >
+                  <Icon name="shield" size={11} />
+                  <span className="truncate">{guardPillText}</span>
+                </span>
+                {batteryGuard?.manual_start_required && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void resumeBatteryGuard()}
+                    className="shrink-0 rounded-full border border-amber/40 bg-amber/15 px-2 py-0.5 text-[10px] font-semibold text-amber hover:bg-amber/25"
+                  >
+                    Resume
+                  </button>
+                )}
+              </div>
+              <div className="flex min-w-0 shrink-0 items-center gap-2 text-[9.5px] text-muted">
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ background: hostDotColor(intermittentHost) }}
+                  />
+                  Media Laptop
+                </span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ background: hostDotColor(workerHost) }}
+                  />
+                  Main PC
+                </span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* CENTER HERO: Burrow Circular Medallion Board */}
+        <section className="burrow-card burrow-card-compact burrow-center-card min-w-0 p-2 sm:p-2.5">
+          <div className="burrow-center-header mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">{'APPS & SERVICES'}</h2>
+            <div className="flex min-w-0 items-center gap-1.5">
               <div className="inline-flex rounded-lg border border-line bg-tile p-0.5 text-[10px]">
                 {(['all', 'apps', 'services', 'hosts'] as const).map((key) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setFilter(key)}
-                    className={`rounded-md px-1.5 py-1 font-semibold capitalize transition-colors ${
+                    className={`rounded-md px-1.5 py-0.5 font-semibold capitalize transition-colors ${
                       filter === key ? 'bg-surface2 text-ink' : 'text-muted hover:text-ink'
                     }`}
                   >
@@ -521,245 +567,193 @@ export function HomePage() {
             </div>
           </div>
 
-          <div className="home-launcher-scroll min-w-0">
+          <div className="burrow-medallion-scroll min-w-0">
             {filteredServices.length === 0 ? (
               <EmptyState icon="server" title="No Services match this filter" />
             ) : (
-              <div className="skylight-launcher-grid">
+              <div className="burrow-medallion-grid">
                 {filteredServices.map((service) => {
-                  const coreRoute = CORE_ROUTES[service.id];
-                  const hasOpen = Boolean(service.open_url) && service.id !== 'dashboard';
-                  const showQr = hasOpen;
+                  const palette = categoryPalette(service.cluster);
+                  const ring = serviceRingColor(service);
+                  const hasQr = Boolean(service.open_url) && service.id !== 'dashboard';
+                  const statusDotGlow =
+                    service.state === 'online' || service.online ? `0 0 6px ${ring}` : undefined;
                   return (
-                    <div
-                      key={service.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => handleTileClick(service)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          handleTileClick(service);
-                        }
-                      }}
-                      className="skylight-tile cursor-pointer px-[9px] py-[7px]"
-                      style={{ '--tile-accent': clusterAccent(service.cluster) } as CSSProperties}
-                    >
-                      <div className="flex min-w-0 items-center justify-between gap-1.5">
-                        <span className="min-w-0 truncate text-[12px] font-bold leading-tight tracking-[-0.01em] text-ink">
-                          {service.name}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[10px] tabular-nums text-muted">
-                          <span
-                            className="h-1.5 w-1.5 rounded-full"
-                            style={{ background: serviceStateDotColor(service) }}
-                          />
-                          {serviceStateText(service)}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex min-w-0 items-center justify-between gap-1.5">
-                        <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-md bg-panel px-1.5 py-0.5 text-[9.5px] font-semibold text-muted">
-                          {hostShortLabel(service.host)}
-                        </span>
-                        <div
-                          className="flex shrink-0 items-center gap-1"
-                          onClick={(event) => event.stopPropagation()}
+                    <div key={service.id} className="relative flex min-w-0 flex-col items-center">
+                      <button
+                        type="button"
+                        onClick={() => handleMedallionClick(service)}
+                        className="group flex w-full min-w-0 flex-col items-center gap-1 text-center"
+                        title={`${service.name} · ${serviceSubtitle(service)}`}
+                      >
+                        <span
+                          className="burrow-medallion"
+                          style={{
+                            background: palette.bg,
+                            borderColor: ring,
+                            color: palette.fg,
+                          }}
                         >
-                          {hasOpen && (
-                            <a
-                              href={service.open_url || '#'}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-0.5 rounded-md border border-line bg-panel px-1.5 py-0.5 text-[9.5px] font-semibold text-catApps hover:text-ink"
-                              title={`Open ${service.name}`}
-                            >
-                              Open
-                              <Icon name="external" size={9} />
-                            </a>
-                          )}
-                          {showQr && (
-                            <button
-                              type="button"
-                              onClick={() => void openTileQr(service)}
-                              className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-line bg-panel text-muted hover:text-ink"
-                              title={`Show QR code for ${service.name}`}
+                          <span>{monogramFor(service)}</span>
+                          <span
+                            className="burrow-medallion-dot"
+                            style={{ background: ring, boxShadow: statusDotGlow }}
+                          />
+                          {hasQr && (
+                            <span
+                              role="button"
+                              tabIndex={0}
                               aria-label={`QR code for ${service.name}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                event.preventDefault();
+                                void openTileQr(service);
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.stopPropagation();
+                                  event.preventDefault();
+                                  void openTileQr(service);
+                                }
+                              }}
+                              className="burrow-medallion-qr"
+                              title={`Show QR code for ${service.name}`}
                             >
-                              <Icon name="qr" size={10} />
-                            </button>
-                          )}
-                          {coreRoute && !hasOpen && (
-                            <span className="text-[11px] font-semibold text-faint" aria-hidden="true">
-                              →
+                              <Icon name="qr" size={8} />
                             </span>
                           )}
-                        </div>
-                      </div>
+                        </span>
+                        <span className="burrow-medallion-name w-full truncate text-[10.5px] font-semibold leading-tight text-ink sm:text-xs">
+                          {service.name}
+                        </span>
+                        <span className="burrow-medallion-sub w-full truncate text-[9px] leading-none text-muted">
+                          {serviceSubtitle(service)}
+                        </span>
+                      </button>
                     </div>
                   );
                 })}
               </div>
             )}
           </div>
+
+          <div className="burrow-center-footer mt-2 flex min-w-0 items-center justify-between gap-2 border-t border-line pt-1.5 text-[10px] text-muted">
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+              <Icon name="calendar" size={11} className="shrink-0 text-catServices" />
+              <span className="truncate">
+                {onlineServices} of {services.length} online · Primary Host A51
+              </span>
+            </span>
+            <span className="hidden shrink-0 text-faint sm:inline">Tap any app</span>
+          </div>
         </section>
 
-        {/* RIGHT RAIL: Compact CCTV Mini-Card + Skylight Agenda & Power Guard */}
-        <aside className="home-right-rail flex min-w-0 flex-col gap-2.5">
+        {/* RIGHT COLUMN: Framed Mini CCTV + PRIMARY HOST & GUIDE */}
+        <div className="burrow-col">
           <button
             type="button"
             onClick={() => navigate('/cctv')}
-            className="cctv-mini-card skylight-panel relative h-[116px] w-full overflow-hidden text-left sm:h-[126px] lg:h-[160px]"
+            className="burrow-card burrow-cctv-card flex h-[98px] w-full min-w-0 flex-col p-1.5 text-left sm:h-[140px]"
             title="Open CCTV"
           >
-            {primaryCamera && snapshotUrl ? (
-              <img
-                src={snapshotUrl}
-                alt={`${primaryCamera.name} Camera Feed preview`}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="flex h-full w-full items-center justify-center bg-black text-[11px] text-faint">
-                {primaryCamera ? 'Loading Camera Feed preview…' : 'No Camera Feed configured'}
-              </div>
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30" />
-            <div className="absolute left-2 top-2 flex items-center gap-1.5 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-ink">
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{
-                  background: primaryCamera?.adapter === 'mock'
-                    ? 'var(--cat-apps)'
-                    : snapshotState === 'online'
-                      ? 'var(--status-ok)'
-                      : snapshotState === 'reconnecting'
-                        ? 'var(--status-warn)'
-                        : 'var(--status-danger)',
-                }}
-              />
-              <span className="max-w-[120px] truncate">{primaryCamera?.name || 'Camera'}</span>
-              <span className="rounded bg-white/10 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wider text-muted">
+            <span className="relative min-h-0 flex-1 overflow-hidden rounded-[10px] border border-line bg-black">
+              {primaryCamera && snapshotUrl ? (
+                <img
+                  src={snapshotUrl}
+                  alt={`${primaryCamera.name} Camera Feed preview`}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="flex h-full w-full items-center justify-center text-[10px] text-[var(--ink-on-canvas-muted)]">
+                  {primaryCamera ? 'Loading Camera Feed…' : 'No Camera Feed configured'}
+                </span>
+              )}
+              <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--ink-on-canvas)]">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{
+                    background:
+                      primaryCamera?.adapter === 'mock'
+                        ? 'var(--cat-apps)'
+                        : snapshotState === 'online'
+                          ? 'var(--status-ok)'
+                          : snapshotState === 'reconnecting'
+                            ? 'var(--status-warn)'
+                            : 'var(--status-danger)',
+                  }}
+                />
                 {primaryCamera?.adapter === 'mock'
                   ? 'MOCK'
                   : snapshotState === 'online'
                     ? 'LIVE'
                     : snapshotState === 'reconnecting'
-                      ? 'RECONNECTING'
+                      ? `RECONNECTING ${snapshotLastSeen}s`
                       : 'OFFLINE'}
               </span>
-              {snapshotState === 'reconnecting' && (
-                <span className="font-mono text-[9px] tabular-nums text-amber">{snapshotLastSeen}s</span>
-              )}
-            </div>
-            <div className="absolute bottom-2 right-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-semibold text-ink">
-              Full CCTV →
-            </div>
+              <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/75 px-2 py-0.5 text-[9.5px] font-semibold text-[var(--ink-on-canvas)]">
+                Open
+              </span>
+            </span>
+            <span className="mt-1 truncate font-editorial text-[11px] font-semibold text-ink">
+              {primaryCamera?.name || 'Front Door'} · Sub-Stream
+            </span>
           </button>
 
-          <section className="skylight-panel home-agenda-card min-w-0 p-2.5">
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => navigate('/clock')}
-                className="flex w-full min-w-0 items-center gap-2 rounded-[9px] border border-line bg-tile px-2 py-1.5 text-left hover:bg-surface2"
-                style={{ borderLeft: '3px solid var(--cat-clock)' }}
-              >
-                <Icon name="clock" size={13} className="shrink-0 text-catClock" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[11px] font-semibold text-ink">
-                    {activeTimerText
-                      ? activeTimerText.title
-                      : nextAlarmText
-                        ? `${nextAlarmText.title}`
-                        : 'No upcoming Clock Alarm or Timer'}
-                  </div>
-                  <div className="truncate text-[10px] text-muted">
-                    {activeTimerText
-                      ? activeTimerText.detail
-                      : nextAlarmText
-                        ? `Next Clock Alarm · ${nextAlarmText.detail}`
-                        : 'Schedule an alarm in Clock'}
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigate('/services')}
-                className="flex w-full min-w-0 items-center gap-2 rounded-[9px] border border-line bg-tile px-2 py-1.5 text-left hover:bg-surface2"
-                style={{ borderLeft: '3px solid var(--cat-info)' }}
-              >
-                <Icon name="server" size={13} className="shrink-0 text-catInfo" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[11px] font-semibold text-ink">Hosts</div>
-                  <div className="truncate text-[10px] text-muted">
-                    Media Laptop: {hostSummaryText(primaryHost)} · Main PC: {hostSummaryText(workerHost)}
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigate('/settings')}
-                className="flex w-full min-w-0 items-center gap-2 rounded-[9px] border border-line bg-tile px-2 py-1.5 text-left hover:bg-surface2"
-                style={{ borderLeft: '3px solid var(--cat-services)' }}
-              >
-                <Icon name="harddrive" size={13} className="shrink-0 text-catServices" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[11px] font-semibold text-ink">Backups</div>
-                  <div className="truncate text-[10px] text-muted">{backupText}</div>
-                </div>
-              </button>
+          <section className="burrow-card burrow-card-compact burrow-host-card flex min-w-0 flex-col justify-between p-2.5">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <h2 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">PRIMARY HOST</h2>
+              <span className="font-mono text-[9.5px] font-semibold uppercase text-faint">SM-A515F</span>
             </div>
-
-            <div className="mt-2 space-y-1.5 border-t border-line pt-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-muted">
-                    <span className="truncate">{guardPillText}</span>
-                    <span className="whitespace-nowrap font-mono tabular-nums text-ink">
-                      {telemetry ? `${telemetry.battery.percentage.toFixed(0)}%` : '—'}
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-tile">
-                    <div
-                      className="h-full rounded-full transition-all duration-500"
-                      style={{
-                        width: `${Math.max(0, Math.min(100, telemetry?.battery.percentage ?? 0))}%`,
-                        background: guardActive
+            <div className="my-1.5 space-y-1">
+              <div className="font-editorial truncate text-[13px] font-semibold text-ink">
+                {telemetry
+                  ? `Battery ${telemetry.battery.percentage.toFixed(0)}% · ${telemetry.battery.temperature_c.toFixed(1)}°C`
+                  : 'Battery — · —°C'}
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-muted">
+                <span className="whitespace-nowrap font-mono tabular-nums">
+                  {freeRamGb !== null ? `${freeRamGb.toFixed(1)} GB free` : '— GB free'}
+                </span>
+                <span className="whitespace-nowrap">
+                  Thermal Guard{' '}
+                  <span
+                    className="font-semibold uppercase"
+                    style={{
+                      color:
+                        thermalState === 'critical'
                           ? 'var(--status-danger)'
-                          : thermalAlert
+                          : thermalState === 'warning'
                             ? 'var(--status-warn)'
                             : 'var(--status-ok)',
-                      }}
-                    />
-                  </div>
-                </div>
-                {batteryGuard?.manual_start_required && (
-                  <button
-                    type="button"
-                    onClick={() => void resumeBatteryGuard()}
-                    disabled={busy}
-                    className="shrink-0 rounded-full border border-amber/40 bg-amber/15 px-2 py-0.5 text-[10px] font-semibold text-amber hover:bg-amber/25"
+                    }}
                   >
-                    Resume
-                  </button>
-                )}
-              </div>
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <span className="truncate text-[10px] text-faint">
-                  {telemetry?.battery.plugged || 'UNKNOWN'} · {telemetry?.battery.status || 'UNKNOWN'}
+                    {thermalState}
+                  </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => navigate('/guide')}
-                  className="shrink-0 text-[10px] font-semibold text-muted underline-offset-2 hover:text-ink hover:underline"
-                >
-                  Cold-Start Guide ?
-                </button>
               </div>
             </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => navigate('/guide')}
+                className="inline-flex min-w-0 items-center gap-1 rounded-full border border-line bg-tile px-2 py-1 text-[10px] font-semibold text-ink hover:bg-surface2"
+              >
+                <Icon name="book" size={11} className="text-[var(--gold)]" />
+                Cold-Start Guide →
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void extendKeepAwake()}
+                className="inline-flex min-w-0 items-center gap-1 rounded-full border border-line bg-tile px-2 py-1 text-[10px] font-semibold text-ink hover:bg-surface2"
+                title="Extend Keep Awake Window by +10 minutes"
+              >
+                <Icon name="zap" size={11} className="text-catClock" />
+                +10m Awake{keepAwakeActive ? ` · ${formatDuration(Math.max(0, display!.keep_awake_remaining_seconds - (Date.now() - displayFetchedAt) / 1000))}` : ''}
+              </button>
+            </div>
           </section>
-        </aside>
+        </div>
       </div>
 
       <Modal open={wifiModalOpen} onClose={() => setWifiModalOpen(false)} title="Home Wi-Fi QR">

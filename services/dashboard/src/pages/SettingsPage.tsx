@@ -69,26 +69,26 @@ const THEME_OPTIONS: {
 }[] = [
   {
     value: 'burrow',
-    name: 'Skylight Burrow',
-    note: 'Warm matte obsidian',
-    colors: ['#08090b', '#111318', '#171a21', '#f2b45c'],
+    name: 'The Burrow · OLED Night',
+    note: 'Warm obsidian-mahogany + antique gold + smoked parchment (Recommended for 24/7 Galaxy A51 AMOLED)',
+    colors: ['#0b0607', '#161113', '#1e171a', '#d4ae6a'],
   },
   {
     value: 'oled-void',
-    name: 'True OLED Void',
-    note: 'Pure #000000 pixel-off',
-    colors: ['#000000', '#08090c', '#0e1015', '#e5a852'],
+    name: 'Pure OLED Void',
+    note: 'True #000000 pixel-off canvas for maximum burn-in longevity',
+    colors: ['#000000', '#090809', '#110f11', '#ba9658'],
   },
   {
-    value: 'skylight-dusk',
-    name: 'Skylight Warm Slate',
-    note: 'Cozy walnut desk dock',
-    colors: ['#110f10', '#1a1719', '#231f22', '#e98a65'],
+    value: 'burrow-parchment',
+    name: 'The Burrow · Parchment',
+    note: 'Classic NetworkChuck burgundy backdrop + warm cream parchment cards (Best for PC/tablet or daytime viewing)',
+    colors: ['#2b0b0f', '#f7f3ea', '#eee7d8', '#d9b36c'],
   },
 ];
 
 function resolveThemeName(theme: DashboardPrefs['theme']): string {
-  if (theme === 'obsidian') return 'burrow';
+  if (theme === 'obsidian' || theme === 'skylight-dusk') return 'burrow';
   if (theme === 'black') return 'oled-void';
   return theme;
 }

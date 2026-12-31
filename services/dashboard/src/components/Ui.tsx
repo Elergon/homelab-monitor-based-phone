@@ -220,7 +220,7 @@ export function EmptyState({
   detail?: string;
 }) {
   return (
-    <div className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line2 bg-panel/50 px-4 py-8 text-center">
+    <div className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line2 bg-panel px-4 py-8 text-center">
       <Icon name={icon} size={24} className="text-faint" />
       <p className="text-sm font-medium text-muted">{title}</p>
       {detail && <p className="max-w-xs text-xs text-faint">{detail}</p>}

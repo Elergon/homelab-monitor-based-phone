@@ -3,73 +3,83 @@ import { useApp } from '../AppContext';
 import {
   ApiError,
   apiGet,
+  apiSend,
   clearStoredToken,
   getStoredToken,
   storeToken,
 } from '../lib/api';
-import type { AuthStatus, DisplayStatus } from '../lib/types';
+import { formatDuration } from '../lib/format';
+import type { AuthStatus, DisplayStatus, NetworkSummary, Telemetry } from '../lib/types';
 import { Icon, type IconName } from './Icon';
 import { Button, Field, Modal } from './Ui';
 
-interface NavEntry {
+interface DockEntry {
   path: string;
   label: string;
   shortLabel: string;
+  subtitle: string;
   icon: IconName;
   title: string;
-  subtitle: string;
+  description: string;
 }
 
-const NAV_ITEMS: NavEntry[] = [
+const DOCK_ITEMS: DockEntry[] = [
   {
     path: '/',
-    label: 'Home',
-    shortLabel: 'Home',
-    icon: 'home',
-    title: 'Home',
-    subtitle: 'Skylight Command Overview',
+    label: 'THE DAY',
+    shortLabel: 'DAY',
+    subtitle: 'apps · agenda',
+    icon: 'calendar',
+    title: 'The Day',
+    description: 'Today · Apps & Services · CCTV Preview',
   },
   {
     path: '/cctv',
     label: 'CCTV',
     shortLabel: 'CCTV',
+    subtitle: 'live · timeline',
     icon: 'camera',
     title: 'CCTV',
-    subtitle: 'Camera Feeds · Live Video · Recording Timeline',
+    description: 'Camera Feeds · Live Video · Diagnostics · Recording Timeline',
   },
   {
     path: '/clock',
-    label: 'Clock',
-    shortLabel: 'Clock',
+    label: 'CLOCK',
+    shortLabel: 'CLOCK',
+    subtitle: 'alarms · timers',
     icon: 'clock',
     title: 'Clock',
-    subtitle: 'Clock Alarms · Timers',
+    description: 'Clock Alarms · Timers',
   },
   {
     path: '/services',
-    label: 'Network',
-    shortLabel: 'Network',
+    label: 'NETWORK',
+    shortLabel: 'NET',
+    subtitle: 'wifi · hosts',
     icon: 'network',
     title: 'Network',
-    subtitle: 'Service Clusters · Connectivity Blackbox · Home Wi-Fi QR',
+    description: 'Service Clusters · Connectivity Blackbox · Home Wi-Fi QR',
   },
   {
     path: '/settings',
-    label: 'Settings',
-    shortLabel: 'Settings',
+    label: 'THE PHONE',
+    shortLabel: 'PHONE',
+    subtitle: 'guard · setup',
     icon: 'settings',
-    title: 'Settings',
-    subtitle: 'Primary Host · Battery Guard · Cache Quota · Backups',
-  },
-  {
-    path: '/guide',
-    label: 'Guide',
-    shortLabel: 'Guide',
-    icon: 'book',
-    title: 'Guide',
-    subtitle: 'Cold-Start · CCTV · Battery Guard · Recovery',
+    title: 'The Phone',
+    description: 'Primary Host · Battery Guard · Cache Quota · Backups',
   },
 ];
+
+const GUIDE_ENTRY: DockEntry = {
+  path: '/guide',
+  label: 'GUIDE',
+  shortLabel: 'GUIDE',
+  subtitle: 'cold-start · help',
+  icon: 'book',
+  title: 'Cold-Start Guide',
+  description: 'Zero-PC Startup · CCTV · Battery Guard · Recovery',
+};
 
 interface WakeLockSentinelLike {
   released?: boolean;
@@ -87,6 +97,24 @@ function normalizePath(path: string): string {
   return path.replace(/\/+$/, '') || '/';
 }
 
+const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS_LONG = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 export function Layout({
   path,
   authModalOpen,
@@ -101,7 +129,7 @@ export function Layout({
   const { prefs, notify, navigate } = useApp();
   const currentPath = normalizePath(path);
   const isHome = currentPath === '/';
-  const current = NAV_ITEMS.find((item) => item.path === currentPath) || NAV_ITEMS[0];
+  const current = DOCK_ITEMS.find((item) => item.path === currentPath) || (currentPath === '/guide' ? GUIDE_ENTRY : DOCK_ITEMS[0]);
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     auth_configured: false,
     authenticated: false,
@@ -110,6 +138,12 @@ export function Layout({
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
   const [drift, setDrift] = useState(false);
+  const [now, setNow] = useState(() => new Date());
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
+  const [network, setNetwork] = useState<NetworkSummary | null>(null);
+  const [display, setDisplay] = useState<DisplayStatus | null>(null);
+  const [displayFetchedAt, setDisplayFetchedAt] = useState(Date.now());
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const lastActivity = useRef(Date.now());
 
   const refreshAuth = useCallback(async () => {
@@ -121,9 +155,45 @@ export function Layout({
     }
   }, []);
 
+  const loadHeaderTelemetry = useCallback(async () => {
+    const calls = [
+      ['telemetry', apiGet<Telemetry>('/api/system/telemetry')],
+      ['network', apiGet<NetworkSummary>('/api/network/summary')],
+      ['display', apiGet<DisplayStatus>('/api/display/timeout')],
+    ] as const;
+    const results = await Promise.allSettled(calls.map(([, promise]) => promise));
+    results.forEach((result, index) => {
+      if (result.status !== 'fulfilled') return;
+      const key = calls[index][0];
+      if (key === 'telemetry') setTelemetry(result.value as Telemetry);
+      else if (key === 'network') setNetwork(result.value as NetworkSummary);
+      else if (key === 'display') {
+        setDisplay(result.value as DisplayStatus);
+        setDisplayFetchedAt(Date.now());
+      }
+    });
+  }, []);
+
   useEffect(() => {
     void refreshAuth();
   }, [refreshAuth, path]);
+
+  useEffect(() => {
+    void loadHeaderTelemetry();
+    const timer = window.setInterval(() => void loadHeaderTelemetry(), 10000);
+    return () => window.clearInterval(timer);
+  }, [loadHeaderTelemetry]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const onFullscreen = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFullscreen);
+    return () => document.removeEventListener('fullscreenchange', onFullscreen);
+  }, []);
 
   useEffect(() => {
     const touch = () => {
@@ -152,47 +222,37 @@ export function Layout({
 
   // Request a Screen Wake Lock while a Keep Awake Window is active on localhost/HTTPS.
   useEffect(() => {
+    if (!display?.keep_awake_active) return;
     let sentinel: WakeLockSentinelLike | null = null;
     let cancelled = false;
     const syncWakeLock = async () => {
       try {
-        const display = await apiGet<DisplayStatus>('/api/display/timeout');
-        const secure = Boolean(window.isSecureContext) ||
+        const secure =
+          Boolean(window.isSecureContext) ||
           ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
         const wakeLock = (navigator as WakeLockNavigator).wakeLock;
-        if (display.keep_awake_active && secure && wakeLock && !sentinel) {
+        if (secure && wakeLock && !sentinel) {
           const acquired = await wakeLock.request('screen');
           if (cancelled) {
             await acquired.release();
             return;
           }
           sentinel = acquired;
-        } else if ((!display.keep_awake_active || !secure) && sentinel) {
-          const previous = sentinel;
-          sentinel = null;
-          await previous.release();
         }
       } catch {
         /* Screen Wake Lock is optional and may be denied by browser policy. */
       }
     };
     void syncWakeLock();
-    const timer = window.setInterval(() => void syncWakeLock(), 10000);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void syncWakeLock();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibility);
       if (sentinel) {
         const previous = sentinel;
         sentinel = null;
         void previous.release().catch(() => undefined);
       }
     };
-  }, []);
+  }, [display?.keep_awake_active]);
 
   const openAuthModal = () => {
     setTokenInput(getStoredToken());
@@ -234,19 +294,63 @@ export function Layout({
     notify('Local Bearer token cleared. Read-only browsing still works.', 'info');
   };
 
+  const extendKeepAwake = async () => {
+    try {
+      const updated = await apiSend<DisplayStatus>('POST', '/api/display/keep-awake', { minutes: 10 });
+      setDisplay(updated);
+      setDisplayFetchedAt(Date.now());
+      notify('Keep Awake Window extended by +10 min.', 'ok');
+    } catch (error) {
+      if (error instanceof ApiError && error.code !== 'unauthorized' && error.code !== 'auth_not_configured') {
+        notify(error.message, 'danger');
+      }
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      notify('Fullscreen is not available in this browser.', 'warn');
+    }
+  };
+
   const hasStoredToken = Boolean(getStoredToken());
-  const authLabel = !authStatus.auth_configured
+  const authTitle = !authStatus.auth_configured
     ? 'Auth not configured'
     : authStatus.authenticated
       ? 'Unlocked'
       : hasStoredToken
         ? 'Token set'
         : 'Read-only';
-  const authTone = !authStatus.auth_configured
-    ? 'border-amber/30 bg-amber/10 text-amber'
-    : authStatus.authenticated
-      ? 'border-emerald/30 bg-emerald/10 text-emerald'
-      : 'border-line2 bg-surface2 text-muted';
+  const batteryGuard = telemetry?.battery_guard;
+  const guardActive = Boolean(
+    batteryGuard &&
+      (batteryGuard.current_tier !== 'normal' || batteryGuard.manual_start_required || batteryGuard.tier === 'tier2_stop_all' || batteryGuard.tier === 'tier3_shutdown')
+  );
+  const thermalAlert = telemetry?.thermal_guard.state === 'warning' || telemetry?.thermal_guard.state === 'critical';
+  const guardTierShort =
+    batteryGuard?.current_tier === 'tier3_shutdown'
+      ? 'T3'
+      : batteryGuard?.current_tier === 'tier2_stop_all'
+        ? 'T2'
+        : batteryGuard?.current_tier === 'tier1_shed'
+          ? 'T1'
+          : '';
+  const wanLatency =
+    network?.avg_latency_ms !== null && network?.avg_latency_ms !== undefined
+      ? `${Math.round(network.avg_latency_ms)}ms`
+      : network?.wan_status || '—';
+  const keepAwakeRemaining = display?.keep_awake_active
+    ? Math.max(0, display.keep_awake_remaining_seconds - (Date.now() - displayFetchedAt) / 1000)
+    : 0;
+  const dateShort = `${WEEKDAYS_SHORT[now.getDay()]} ${now.getDate()} ${MONTHS_SHORT[now.getMonth()]}`;
+  const dateLong = `${WEEKDAYS_LONG[now.getDay()]} ${now.getDate()} ${MONTHS_LONG[now.getMonth()]}`;
+  const timeText = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
   const autoDimOpacity = prefs.auto_dim_enabled
     ? Math.max(0.05, Math.min(0.6, 1 - prefs.auto_dim_level))
@@ -254,76 +358,161 @@ export function Layout({
 
   return (
     <div className="app-shell min-w-0">
-      <nav className="nav-rail" aria-label="Dashboard navigation">
-        <div className="nav-brand hidden w-full shrink-0 flex-col items-center gap-1 pb-1 pt-1">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-tile text-accent">
-            <Icon name="home" size={18} />
-          </div>
-          <span className="font-mono text-[8px] font-semibold uppercase tracking-widest text-faint">Homelab</span>
+      {/* Fixed / sticky editorial Burrow header with gold hairline */}
+      <header className="burrow-header">
+        <div className="burrow-header-left min-w-0">
+          <span className="burrow-header-title font-editorial text-sm sm:text-base font-semibold uppercase tracking-[0.22em] text-[var(--ink-on-canvas)]">
+            THE BURROW
+          </span>
+          <span className="burrow-header-sub hidden md:block">POCKET HOMELAB</span>
         </div>
-        {NAV_ITEMS.map((item) => {
+
+        <div className="hidden min-w-0 items-center gap-2 sm:flex">
+          <button
+            type="button"
+            onClick={() => navigate('/settings')}
+            className="burrow-header-pill"
+            title="Primary Host battery, Thermal Guard & Battery Guard"
+          >
+            <Icon name="battery" size={11} className="text-[var(--gold)]" />
+            <span className="font-mono tabular-nums">
+              {telemetry
+                ? `${telemetry.battery.percentage.toFixed(0)}% · ${telemetry.battery.temperature_c.toFixed(0)}°C`
+                : '— · —'}
+            </span>
+            {(guardActive || thermalAlert) && (
+              <span
+                className="rounded-full px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider"
+                style={{
+                  color: 'var(--gold)',
+                  background: 'var(--gold-faint)',
+                }}
+              >
+                {guardActive ? guardTierShort || 'GUARD' : 'WARM'}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/services')}
+            className="burrow-header-pill"
+            title="WAN connectivity & latency"
+          >
+            <span
+              className="h-1.5 w-1.5 rounded-full"
+              style={{
+                background:
+                  network?.wan_status === 'online'
+                    ? 'var(--status-ok)'
+                    : network?.wan_status === 'degraded'
+                      ? 'var(--status-warn)'
+                      : 'var(--status-danger)',
+              }}
+            />
+            <span className="font-mono tabular-nums">WAN {wanLatency}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void extendKeepAwake()}
+            className="burrow-header-pill"
+            title="Extend Keep Awake Window by +10 minutes"
+          >
+            <Icon name="zap" size={11} className="text-[var(--gold)]" />
+            <span className="font-mono tabular-nums">
+              +10m{display?.keep_awake_active ? ` · ${formatDuration(keepAwakeRemaining)}` : ''}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="text-right leading-none">
+            <span className="burrow-date-long text-[11px] text-[var(--ink-on-canvas-muted)] sm:text-xs">
+              {dateLong}
+            </span>
+            <span className="burrow-date-short text-[11px] text-[var(--ink-on-canvas-muted)]">{dateShort}</span>
+          </div>
+          <span className="font-editorial text-lg font-semibold leading-none tabular-nums text-[var(--ink-on-canvas)] sm:text-2xl">
+            {timeText}
+          </span>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className={isFullscreen ? 'burrow-icon-btn active' : 'burrow-icon-btn'}
+            title="Fullscreen Dock Mode"
+            aria-label="Toggle Fullscreen"
+          >
+            <Icon name={isFullscreen ? 'minimize' : 'maximize'} size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/guide')}
+            className={`burrow-icon-btn ${currentPath === '/guide' ? 'active' : ''}`}
+            title="Cold-Start Guide"
+            aria-label="Cold-Start Guide"
+          >
+            <Icon name="helpCircle" size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={openAuthModal}
+            className="burrow-icon-btn"
+            title={`Bearer token: ${authTitle}`}
+            aria-label={`Bearer token: ${authTitle}`}
+          >
+            <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={14} />
+            <span className="hidden text-[9px] lg:inline">{authStatus.authenticated ? 'Unlocked' : 'Read-only'}</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="burrow-stage min-w-0">
+        <div className={`burrow-stage-inner min-w-0 ${isHome ? 'burrow-stage-home' : ''}`}>
+          <div className={drift ? 'oled-drift min-w-0' : 'min-w-0'}>
+            {!isHome && (
+              <div className="burrow-breadcrumb">
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <span className="text-[9px] font-semibold uppercase tracking-[0.18em] text-[var(--ink-on-canvas-muted)]">
+                    THE BURROW /
+                  </span>
+                  <span className="font-editorial truncate text-sm font-semibold text-[var(--ink-on-canvas)]">
+                    {current.title}
+                  </span>
+                </div>
+                <span className="hidden truncate text-[10.5px] text-[var(--ink-on-canvas-muted)] sm:inline">
+                  {current.description}
+                </span>
+              </div>
+            )}
+            <main className="min-w-0">{children}</main>
+          </div>
+        </div>
+      </div>
+
+      {/* Fixed bottom 5-button double-gold-bordered command dock */}
+      <nav className="burrow-dock" aria-label="The Burrow command dock">
+        {DOCK_ITEMS.map((item) => {
           const active = currentPath === item.path;
           return (
             <button
               key={item.path}
               type="button"
               onClick={() => navigate(item.path)}
-              title={item.label}
-              className={`nav-item ${active ? 'active' : ''}`}
+              title={`${item.label} — ${item.subtitle}`}
+              className={`burrow-dock-btn ${active ? 'active' : ''}`}
               aria-current={active ? 'page' : undefined}
             >
-              <Icon name={item.icon} size={18} />
-              <span className="max-w-full truncate font-medium">{item.shortLabel}</span>
+              <Icon name={item.icon} size={17} />
+              <span className="burrow-dock-text">
+                <span className="burrow-dock-title burrow-dock-title-long">{item.label}</span>
+                <span className="burrow-dock-title burrow-dock-title-short">{item.shortLabel}</span>
+                <span className="burrow-dock-sub">{item.subtitle}</span>
+              </span>
             </button>
           );
         })}
-        <div className="hidden flex-1 md:block landscape:block" />
-        <button
-          type="button"
-          onClick={openAuthModal}
-          title="Bearer token status"
-          className={`nav-auth flex shrink-0 items-center justify-center border ${authTone}`}
-        >
-          <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={15} />
-          <span className="max-w-full truncate">{authStatus.authenticated ? 'Unlocked' : 'Lock'}</span>
-        </button>
       </nav>
-
-      <div className="main-area min-w-0">
-        <div className={drift ? 'oled-drift min-w-0' : 'min-w-0'}>
-          {!isHome && (
-            <header className="mb-2 flex min-h-[36px] min-w-0 items-center justify-between gap-2 border-b border-line pb-1.5">
-              <div className="flex min-w-0 items-baseline gap-2">
-                <h1 className="truncate text-base font-semibold tracking-tight text-ink">{current.title}</h1>
-                <p className="hidden truncate text-[11px] text-muted sm:inline">{current.subtitle}</p>
-              </div>
-              <div className="flex min-w-0 shrink-0 items-center gap-1.5">
-                {currentPath !== '/guide' && (
-                  <button
-                    type="button"
-                    onClick={() => navigate('/guide')}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-tile px-2 py-1 text-[10px] font-semibold text-muted hover:text-ink"
-                    title="Open Cold-Start Guide"
-                  >
-                    <Icon name="book" size={12} />
-                    <span>Guide</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={openAuthModal}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${authTone}`}
-                >
-                  <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={13} />
-                  <span className="whitespace-nowrap">{authLabel}</span>
-                </button>
-              </div>
-            </header>
-          )}
-
-          <main className="min-w-0">{children}</main>
-        </div>
-      </div>
 
       {prefs.auto_dim_enabled && (
         <div
