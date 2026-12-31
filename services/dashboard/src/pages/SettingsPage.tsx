@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useApp } from '../AppContext';
 import { Icon } from '../components/Icon';
 import {
@@ -30,7 +30,13 @@ import type {
   BackupScheduleListResponse,
   BackupSnapshotsResponse,
   BackupStatus,
+  BatteryGuardChannelUpdate,
+  BatteryGuardConfigUpdate,
+  BatteryGuardSimulateResponse,
+  BatteryGuardStatus,
+  BatteryGuardTestNotifyResponse,
   CacheReport,
+  DashboardPrefs,
   DisplayStatus,
   PurgeCachesResponse,
   RegisteredService,
@@ -54,6 +60,40 @@ const CACHE_LABELS: Record<string, string> = {
   temp: 'Temp',
   snapshots: 'Snapshots',
 };
+
+const THEME_OPTIONS: {
+  value: DashboardPrefs['theme'];
+  name: string;
+  note: string;
+  colors: [string, string, string, string];
+}[] = [
+  {
+    value: 'burrow',
+    name: 'Skylight Burrow',
+    note: 'Warm matte obsidian',
+    colors: ['#08090b', '#111318', '#171a21', '#f2b45c'],
+  },
+  {
+    value: 'oled-void',
+    name: 'True OLED Void',
+    note: 'Pure #000000 pixel-off',
+    colors: ['#000000', '#08090c', '#0e1015', '#e5a852'],
+  },
+  {
+    value: 'skylight-dusk',
+    name: 'Skylight Warm Slate',
+    note: 'Cozy walnut desk dock',
+    colors: ['#110f10', '#1a1719', '#231f22', '#e98a65'],
+  },
+];
+
+function resolveThemeName(theme: DashboardPrefs['theme']): string {
+  if (theme === 'obsidian') return 'burrow';
+  if (theme === 'black') return 'oled-void';
+  return theme;
+}
+
+const ENCRYPTED_SECRET_PLACEHOLDER = 'Configured (leave blank to keep)';
 
 interface ServiceFormState {
   id: string;
@@ -128,6 +168,59 @@ export function SettingsPage() {
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [serviceForm, setServiceForm] = useState<ServiceFormState>(EMPTY_SERVICE_FORM);
   const [scheduleDrafts, setScheduleDrafts] = useState<Record<string, ScheduleDraft>>({});
+  const [themePreview, setThemePreview] = useState<DashboardPrefs['theme']>(prefs.theme);
+  const [batteryGuard, setBatteryGuard] = useState<BatteryGuardStatus | null>(null);
+  const [bgEnabled, setBgEnabled] = useState(true);
+  const [bgOnlyDischarging, setBgOnlyDischarging] = useState(true);
+  const [bgTier1, setBgTier1] = useState('65');
+  const [bgTier2, setBgTier2] = useState('50');
+  const [bgTier3, setBgTier3] = useState('40');
+  const [bgNonEssential, setBgNonEssential] = useState('cctv-bridge, go2rtc, net-monitor, backup-sync');
+  const [bgAttemptPoweroff, setBgAttemptPoweroff] = useState(true);
+  const [channelEnabled, setChannelEnabled] = useState<Record<string, boolean>>({
+    telegram: false,
+    discord: false,
+    ntfy: false,
+    webhook: false,
+    termux_local: true,
+  });
+  const [telegramBotToken, setTelegramBotToken] = useState('');
+  const [telegramChatId, setTelegramChatId] = useState('');
+  const [discordWebhookUrl, setDiscordWebhookUrl] = useState('');
+  const [ntfyServerUrl, setNtfyServerUrl] = useState('https://ntfy.sh');
+  const [ntfyTopic, setNtfyTopic] = useState('');
+  const [ntfyToken, setNtfyToken] = useState('');
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookAuthHeader, setWebhookAuthHeader] = useState('');
+  const [bgSimulation, setBgSimulation] = useState<BatteryGuardSimulateResponse | null>(null);
+  const [bgTestResult, setBgTestResult] = useState<BatteryGuardTestNotifyResponse | null>(null);
+  const bgHydratedRef = useRef(false);
+
+  const hydrateBatteryGuardDrafts = useCallback((status: BatteryGuardStatus, clearSecrets = true) => {
+    setBgEnabled(status.enabled);
+    setBgOnlyDischarging(status.only_when_discharging);
+    setBgTier1(String(status.tier1_shed_percent));
+    setBgTier2(String(status.tier2_stop_all_percent));
+    setBgTier3(String(status.tier3_shutdown_percent));
+    setBgNonEssential((status.non_essential_services || []).join(', '));
+    setBgAttemptPoweroff(status.attempt_device_poweroff);
+    setChannelEnabled({
+      telegram: status.channels.telegram?.enabled ?? false,
+      discord: status.channels.discord?.enabled ?? false,
+      ntfy: status.channels.ntfy?.enabled ?? false,
+      webhook: status.channels.webhook?.enabled ?? false,
+      termux_local: status.channels.termux_local?.enabled ?? true,
+    });
+    if (clearSecrets) {
+      setTelegramBotToken('');
+      setTelegramChatId('');
+      setDiscordWebhookUrl('');
+      setNtfyTopic('');
+      setNtfyToken('');
+      setWebhookUrl('');
+      setWebhookAuthHeader('');
+    }
+  }, []);
 
   const load = useCallback(async () => {
     const calls = [
@@ -140,6 +233,7 @@ export function SettingsPage() {
       ['backup-status', apiGet<BackupStatus>('/api/backups/status')],
       ['snapshots', apiGet<BackupSnapshotsResponse>('/api/backups/snapshots')],
       ['agent-sync', apiGet<AgentSyncState>('/api/backups/agent-sync')],
+      ['battery-guard', apiGet<BatteryGuardStatus>('/api/system/battery-guard')],
     ] as const;
     const results = await Promise.allSettled(calls.map(([, promise]) => promise));
     const failed: string[] = [];
@@ -166,12 +260,20 @@ export function SettingsPage() {
         } else if (key === 'backup-status') setBackupStatus(result.value as BackupStatus);
         else if (key === 'snapshots') setSnapshotsData(result.value as BackupSnapshotsResponse);
         else if (key === 'agent-sync') setAgentSync(result.value as AgentSyncState);
+        else if (key === 'battery-guard') {
+          const status = result.value as BatteryGuardStatus;
+          setBatteryGuard(status);
+          if (!bgHydratedRef.current) {
+            hydrateBatteryGuardDrafts(status);
+            bgHydratedRef.current = true;
+          }
+        }
       } else {
         failed.push(key);
       }
     });
     setErrors(failed.length ? [`Some Gateway data is unavailable (${failed.join(', ')}).`] : []);
-  }, []);
+  }, [hydrateBatteryGuardDrafts]);
 
   useEffect(() => {
     void load();
@@ -186,6 +288,14 @@ export function SettingsPage() {
   useEffect(() => {
     setAutoDimDraft(prefs.auto_dim_level);
   }, [prefs.auto_dim_level]);
+
+  useEffect(() => {
+    setThemePreview(prefs.theme);
+  }, [prefs.theme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolveThemeName(themePreview);
+  }, [themePreview]);
 
   void tick;
   const keepAwakeRemaining = display?.keep_awake_active
@@ -470,9 +580,167 @@ export function SettingsPage() {
     notify(ok ? `${label} copied.` : `Copy unavailable for ${label}.`, ok ? 'ok' : 'warn');
   };
 
+  const selectTheme = async (theme: DashboardPrefs['theme']) => {
+    setThemePreview(theme);
+    document.documentElement.dataset.theme = resolveThemeName(theme);
+    const saved = await savePrefs({ theme });
+    if (!saved) {
+      notify('Theme preview applied locally. Unlock a Bearer token to persist it.', 'warn');
+    } else {
+      notify('OLED theme saved.', 'ok');
+    }
+  };
+
+  const saveBatteryGuard = async () => {
+    const num = (value: string, fallback: number) => {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : fallback;
+    };
+    const channels: BatteryGuardConfigUpdate['channels'] = {
+      telegram: {
+        enabled: Boolean(channelEnabled.telegram),
+      },
+      discord: {
+        enabled: Boolean(channelEnabled.discord),
+      },
+      ntfy: {
+        enabled: Boolean(channelEnabled.ntfy),
+        server_url: ntfyServerUrl.trim() || 'https://ntfy.sh',
+      },
+      webhook: {
+        enabled: Boolean(channelEnabled.webhook),
+      },
+      termux_local: {
+        enabled: Boolean(channelEnabled.termux_local),
+      },
+    };
+    const putSecret = (
+      target: BatteryGuardChannelUpdate,
+      key: 'bot_token' | 'chat_id' | 'webhook_url' | 'topic' | 'token' | 'url' | 'auth_header',
+      value: string
+    ) => {
+      const trimmed = value.trim();
+      if (trimmed) target[key] = trimmed;
+    };
+    if (channels.telegram) {
+      putSecret(channels.telegram, 'bot_token', telegramBotToken);
+      putSecret(channels.telegram, 'chat_id', telegramChatId);
+    }
+    if (channels.discord) putSecret(channels.discord, 'webhook_url', discordWebhookUrl);
+    if (channels.ntfy) {
+      putSecret(channels.ntfy, 'topic', ntfyTopic);
+      putSecret(channels.ntfy, 'token', ntfyToken);
+    }
+    if (channels.webhook) {
+      putSecret(channels.webhook, 'url', webhookUrl);
+      putSecret(channels.webhook, 'auth_header', webhookAuthHeader);
+    }
+    const payload: BatteryGuardConfigUpdate = {
+      enabled: bgEnabled,
+      only_when_discharging: bgOnlyDischarging,
+      tier1_shed_percent: num(bgTier1, 65),
+      tier2_stop_all_percent: num(bgTier2, 50),
+      tier3_shutdown_percent: num(bgTier3, 40),
+      non_essential_services: bgNonEssential
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+      attempt_device_poweroff: bgAttemptPoweroff,
+      channels,
+    };
+    setBusyAction('bg-save');
+    try {
+      const updated = await apiSend<BatteryGuardStatus>('PUT', '/api/system/battery-guard/config', payload);
+      setBatteryGuard(updated);
+      hydrateBatteryGuardDrafts(updated, true);
+      notify('Battery Guard policy and notification channels saved.', 'ok');
+    } catch (error) {
+      if (error instanceof ApiError && error.code !== 'unauthorized' && error.code !== 'auth_not_configured') {
+        notify(error.message, 'danger');
+      }
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const testBatteryGuardNotification = async () => {
+    setBusyAction('bg-test');
+    try {
+      const result = await apiSend<BatteryGuardTestNotifyResponse>(
+        'POST',
+        '/api/system/battery-guard/test-notify',
+        { message: 'Test notification from Pocket Homelab Battery Guard.' }
+      );
+      setBgTestResult(result);
+      const sent = Object.values(result.results || {}).filter((item) => item.sent).length;
+      const total = Object.keys(result.results || {}).length;
+      notify(`Test notification dispatched (${sent}/${total} channels sent).`, sent > 0 ? 'ok' : 'warn');
+    } catch (error) {
+      if (error instanceof ApiError && error.code !== 'unauthorized' && error.code !== 'auth_not_configured') {
+        notify(error.message, 'danger');
+      }
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const simulateBatteryGuard = async (percentage: number) => {
+    setBusyAction(`bg-sim-${percentage}`);
+    try {
+      const result = await apiSend<BatteryGuardSimulateResponse>(
+        'POST',
+        '/api/system/battery-guard/simulate',
+        { percentage, plugged: 'UNPLUGGED', status: 'DISCHARGING', dry_run: true }
+      );
+      setBgSimulation(result);
+      notify(`Simulated ${percentage}% (Dry Run): ${result.tier} → ${result.action}`, 'info');
+    } catch (error) {
+      if (error instanceof ApiError && error.code !== 'unauthorized' && error.code !== 'auth_not_configured') {
+        notify(error.message, 'danger');
+      }
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const resumeBatteryGuard = async () => {
+    setBusyAction('bg-resume');
+    try {
+      const updated = await apiSend<BatteryGuardStatus>('POST', '/api/system/battery-guard/resume');
+      setBatteryGuard(updated);
+      hydrateBatteryGuardDrafts(updated, false);
+      notify('Battery Guard lock cleared. Services may start again.', 'ok');
+      await load();
+    } catch (error) {
+      if (error instanceof ApiError && error.code !== 'unauthorized' && error.code !== 'auth_not_configured') {
+        notify(error.message, 'danger');
+      }
+    } finally {
+      setBusyAction('');
+    }
+  };
+
   const guard = telemetry?.thermal_guard;
   const guardTone = guard?.state === 'critical' ? 'danger' : guard?.state === 'warning' ? 'warn' : 'ok';
   const events = thermalEvents?.events || [];
+  const bgTierLabel =
+    batteryGuard?.current_tier === 'tier3_shutdown'
+      ? 'Tier 3 · Shutdown'
+      : batteryGuard?.current_tier === 'tier2_stop_all'
+        ? 'Tier 2 · Stop All'
+        : batteryGuard?.current_tier === 'tier1_shed'
+          ? 'Tier 1 · Shed Load'
+          : 'Normal';
+  const bgTierTone =
+    batteryGuard?.current_tier === 'tier3_shutdown' || batteryGuard?.current_tier === 'tier2_stop_all'
+      ? 'danger'
+      : batteryGuard?.current_tier === 'tier1_shed'
+        ? 'warn'
+        : 'ok';
+  const telegramConfigured = Boolean(batteryGuard?.channels.telegram?.configured);
+  const discordConfigured = Boolean(batteryGuard?.channels.discord?.configured);
+  const ntfyConfigured = Boolean(batteryGuard?.channels.ntfy?.configured);
+  const webhookConfigured = Boolean(batteryGuard?.channels.webhook?.configured);
 
   return (
     <div className="min-w-0 space-y-4">
@@ -606,10 +874,53 @@ export function SettingsPage() {
       </div>
 
       <Card
-        title="Display & OLED Controls"
-        subtitle="Screen Timeout, Keep Awake Window, OLED burn-in protection, and Auto-Dim"
+        title="Theme & OLED Burn-In Protection"
+        subtitle="3 OLED-conscious themes · OLED Pixel Shift · Auto-Dim · Screen Timeout · Keep Awake Window"
         icon="moon"
       >
+        <div className="mb-3">
+          <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-faint">OLED Theme</div>
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
+            {THEME_OPTIONS.map((option) => {
+              const selected = resolveThemeName(themePreview) === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => void selectTheme(option.value)}
+                  className={`min-w-0 rounded-xl border p-2.5 text-left transition-colors ${
+                    selected
+                      ? 'border-accent bg-surface2'
+                      : 'border-line bg-tile hover:border-line2'
+                  }`}
+                >
+                  <div className="mb-2 flex h-7 min-w-0 overflow-hidden rounded-md border border-line">
+                    {option.colors.map((color, index) => (
+                      <span
+                        key={`${option.value}-${index}`}
+                        className="h-full flex-1"
+                        style={{ background: color }}
+                      />
+                    ))}
+                  </div>
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-ink">{option.name}</span>
+                    {selected && <Icon name="check" size={13} className="shrink-0 text-accent" />}
+                  </div>
+                  <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2 text-[10px] text-muted">
+                    <span className="truncate">{option.note}</span>
+                    <span className="shrink-0 font-mono text-faint">[{option.value}]</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {resolveThemeName(themePreview) !== resolveThemeName(prefs.theme) && (
+            <p className="mt-1.5 text-[11px] text-amber">
+              Local preview active — Unlock a Bearer token to persist this theme.
+            </p>
+          )}
+        </div>
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="min-w-0 lg:col-span-2">
             <div className="mb-2 text-xs font-medium text-muted">Screen Timeout selector</div>
@@ -692,11 +1003,383 @@ export function SettingsPage() {
                 onPointerUp={() => void savePrefs({ auto_dim_level: autoDimDraft })}
                 onTouchEnd={() => void savePrefs({ auto_dim_level: autoDimDraft })}
                 onKeyUp={() => void savePrefs({ auto_dim_level: autoDimDraft })}
-                className="mt-2 w-full accent-teal-400"
+                className="mt-2 w-full"
+                style={{ accentColor: 'var(--accent-primary)' }}
                 aria-label="Auto-Dim level"
               />
             </div>
           </div>
+        </div>
+      </Card>
+
+      <Card
+        title="3-Tier Phone Battery Guard & Notification Channels"
+        subtitle="Phone-only protection (never touches PC or Media Laptop) · Alert channels optional and disabled by default"
+        icon="shield"
+        right={
+          <Badge tone={bgTierTone}>
+            <Icon name="battery" size={12} /> {bgTierLabel}
+          </Badge>
+        }
+      >
+        <div className="space-y-3">
+          {batteryGuard?.manual_start_required && (
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber/40 bg-amber/10 px-3 py-2 text-xs text-amber">
+              <div className="min-w-0">
+                <div className="font-semibold">Battery Guard manual lockout is active</div>
+                <div className="text-[11px] opacity-90">
+                  All Services are held off until you explicitly resume (even if the charger is plugged in).
+                </div>
+              </div>
+              <Button
+                size="sm"
+                tone="warn"
+                icon="power"
+                disabled={busyAction === 'bg-resume'}
+                onClick={() => void resumeBatteryGuard()}
+              >
+                {busyAction === 'bg-resume' ? 'Resuming…' : 'Manual Resume Services'}
+              </Button>
+            </div>
+          )}
+
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
+            <div
+              className="skylight-tile min-w-0 px-2.5 py-2"
+              style={{ '--tile-accent': 'var(--status-warn)' } as CSSProperties}
+            >
+              <div className="text-[11px] font-semibold text-ink">
+                Tier 1 · &lt; {Math.round(Number(bgTier1) || 65)}%
+              </div>
+              <div className="mt-0.5 text-[10.5px] leading-snug text-muted">
+                Alert + shut down non-essential Services:{' '}
+                <span className="font-mono text-[10px] text-ink">cctv-bridge, go2rtc, net-monitor, backup-sync</span>
+              </div>
+            </div>
+            <div
+              className="skylight-tile min-w-0 px-2.5 py-2"
+              style={{ '--tile-accent': 'var(--status-danger)' } as CSSProperties}
+            >
+              <div className="text-[11px] font-semibold text-ink">
+                Tier 2 · &lt;= {Math.round(Number(bgTier2) || 50)}%
+              </div>
+              <div className="mt-0.5 text-[10.5px] leading-snug text-muted">
+                Alert + shut down ALL Services and require manual restart.
+              </div>
+            </div>
+            <div
+              className="skylight-tile min-w-0 px-2.5 py-2"
+              style={{ '--tile-accent': 'var(--status-danger)' } as CSSProperties}
+            >
+              <div className="text-[11px] font-semibold text-ink">
+                Tier 3 · &lt;= {Math.round(Number(bgTier3) || 40)}%
+              </div>
+              <div className="mt-0.5 text-[10.5px] leading-snug text-muted">
+                Urgent SOS + lock all Services off + attempt phone power-off (gracefully stays idle if Android blocks it).
+              </div>
+            </div>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border border-line bg-tile p-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-ink">Battery Guard Enabled</div>
+                <div className="text-[10px] text-faint">Phone-only policy</div>
+              </div>
+              <Toggle checked={bgEnabled} onChange={setBgEnabled} label="Battery Guard Enabled" />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-ink">Only When Discharging</div>
+                <div className="text-[10px] text-faint">Ignore while charging</div>
+              </div>
+              <Toggle checked={bgOnlyDischarging} onChange={setBgOnlyDischarging} label="Only when discharging" />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-ink">Attempt Device Poweroff</div>
+                <div className="text-[10px] text-faint">Tier 3 – non-fatal</div>
+              </div>
+              <Toggle checked={bgAttemptPoweroff} onChange={setBgAttemptPoweroff} label="Attempt device poweroff" />
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <Field label="Tier 1 %">
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={bgTier1}
+                  onChange={(event) => setBgTier1(event.target.value)}
+                  className="w-full px-1.5 py-1 font-mono text-xs"
+                />
+              </Field>
+              <Field label="Tier 2 %">
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={bgTier2}
+                  onChange={(event) => setBgTier2(event.target.value)}
+                  className="w-full px-1.5 py-1 font-mono text-xs"
+                />
+              </Field>
+              <Field label="Tier 3 %">
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={bgTier3}
+                  onChange={(event) => setBgTier3(event.target.value)}
+                  className="w-full px-1.5 py-1 font-mono text-xs"
+                />
+              </Field>
+            </div>
+            <div className="sm:col-span-2 lg:col-span-4">
+              <Field label="Non-Essential Services (comma separated)">
+                <input
+                  value={bgNonEssential}
+                  onChange={(event) => setBgNonEssential(event.target.value)}
+                  className="w-full font-mono text-xs"
+                />
+              </Field>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-line bg-tile p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wider text-ink">Multi-Channel Alerts</div>
+                <div className="text-[10.5px] text-muted">
+                  Optional · disabled by default · raw secrets are never displayed after saving
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['telegram', 'discord', 'ntfy', 'webhook', 'termux_local'] as const).map((channel) => (
+                  <Badge key={channel} tone={channelEnabled[channel] ? 'teal' : 'muted'}>
+                    {channel === 'termux_local' ? 'Local Android' : channel}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+              <div className="min-w-0 rounded-lg border border-line bg-panel p-2.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">Telegram</span>
+                  <Toggle
+                    checked={Boolean(channelEnabled.telegram)}
+                    onChange={(next) => setChannelEnabled((current) => ({ ...current, telegram: next }))}
+                    label="Telegram alerts"
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <Field label="Bot Token">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={telegramBotToken}
+                      onChange={(event) => setTelegramBotToken(event.target.value)}
+                      placeholder={telegramConfigured ? ENCRYPTED_SECRET_PLACEHOLDER : 'Bot Token (optional)'}
+                      className="w-full font-mono text-xs"
+                    />
+                  </Field>
+                  <Field label="Chat ID">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={telegramChatId}
+                      onChange={(event) => setTelegramChatId(event.target.value)}
+                      placeholder={telegramConfigured ? ENCRYPTED_SECRET_PLACEHOLDER : 'Chat ID (optional)'}
+                      className="w-full font-mono text-xs"
+                    />
+                  </Field>
+                </div>
+              </div>
+
+              <div className="min-w-0 rounded-lg border border-line bg-panel p-2.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">Discord</span>
+                  <Toggle
+                    checked={Boolean(channelEnabled.discord)}
+                    onChange={(next) => setChannelEnabled((current) => ({ ...current, discord: next }))}
+                    label="Discord alerts"
+                  />
+                </div>
+                <Field label="Webhook URL">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={discordWebhookUrl}
+                    onChange={(event) => setDiscordWebhookUrl(event.target.value)}
+                    placeholder={discordConfigured ? ENCRYPTED_SECRET_PLACEHOLDER : 'Discord Webhook URL (optional)'}
+                    className="w-full font-mono text-xs"
+                  />
+                </Field>
+              </div>
+
+              <div className="min-w-0 rounded-lg border border-line bg-panel p-2.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">ntfy</span>
+                  <Toggle
+                    checked={Boolean(channelEnabled.ntfy)}
+                    onChange={(next) => setChannelEnabled((current) => ({ ...current, ntfy: next }))}
+                    label="ntfy alerts"
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                  <Field label="Server URL">
+                    <input
+                      value={ntfyServerUrl}
+                      onChange={(event) => setNtfyServerUrl(event.target.value)}
+                      placeholder="https://ntfy.sh"
+                      className="w-full font-mono text-xs"
+                    />
+                  </Field>
+                  <Field label="Topic">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={ntfyTopic}
+                      onChange={(event) => setNtfyTopic(event.target.value)}
+                      placeholder={ntfyConfigured ? ENCRYPTED_SECRET_PLACEHOLDER : 'Topic'}
+                      className="w-full font-mono text-xs"
+                    />
+                  </Field>
+                  <Field label="Token (optional)">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={ntfyToken}
+                      onChange={(event) => setNtfyToken(event.target.value)}
+                      placeholder={ntfyConfigured ? ENCRYPTED_SECRET_PLACEHOLDER : 'Token (optional)'}
+                      className="w-full font-mono text-xs"
+                    />
+                  </Field>
+                </div>
+              </div>
+
+              <div className="min-w-0 rounded-lg border border-line bg-panel p-2.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">Generic Webhook</span>
+                  <Toggle
+                    checked={Boolean(channelEnabled.webhook)}
+                    onChange={(next) => setChannelEnabled((current) => ({ ...current, webhook: next }))}
+                    label="Generic webhook alerts"
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <Field label="URL">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={webhookUrl}
+                      onChange={(event) => setWebhookUrl(event.target.value)}
+                      placeholder={webhookConfigured ? ENCRYPTED_SECRET_PLACEHOLDER : 'Webhook URL (optional)'}
+                      className="w-full font-mono text-xs"
+                    />
+                  </Field>
+                  <Field label="Auth Header (optional)">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={webhookAuthHeader}
+                      onChange={(event) => setWebhookAuthHeader(event.target.value)}
+                      placeholder={webhookConfigured ? ENCRYPTED_SECRET_PLACEHOLDER : 'e.g. Bearer token'}
+                      className="w-full font-mono text-xs"
+                    />
+                  </Field>
+                </div>
+                <p className="mt-1 text-[10px] text-faint">Works with WhatsApp bridges, n8n, and Gotify.</p>
+              </div>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-panel px-2.5 py-2">
+              <div>
+                <div className="text-xs font-medium text-ink">Local Android Notification</div>
+                <div className="text-[10px] text-faint">
+                  Uses <code className="font-mono text-ink">termux-notification</code> on the Primary Host
+                </div>
+              </div>
+              <Toggle
+                checked={Boolean(channelEnabled.termux_local)}
+                onChange={(next) => setChannelEnabled((current) => ({ ...current, termux_local: next }))}
+                label="Local Android notification"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              tone="primary"
+              icon="check"
+              onClick={() => void saveBatteryGuard()}
+              disabled={busyAction === 'bg-save'}
+            >
+              {busyAction === 'bg-save' ? 'Saving…' : 'Save Battery Guard'}
+            </Button>
+            <Button
+              icon="bell"
+              onClick={() => void testBatteryGuardNotification()}
+              disabled={busyAction === 'bg-test'}
+            >
+              {busyAction === 'bg-test' ? 'Testing…' : 'Test Notification'}
+            </Button>
+            {(
+              [
+                { pct: 62, label: 'Simulate 62%' },
+                { pct: 48, label: 'Simulate 48%' },
+                { pct: 38, label: 'Simulate 38%' },
+              ] as const
+            ).map((item) => (
+              <Button
+                key={item.pct}
+                size="sm"
+                tone="ghost"
+                icon="gauge"
+                onClick={() => void simulateBatteryGuard(item.pct)}
+                disabled={busyAction === `bg-sim-${item.pct}`}
+              >
+                {item.label} (Dry Run)
+              </Button>
+            ))}
+          </div>
+
+          {bgSimulation && (
+            <div className="rounded-lg border border-line bg-tile px-3 py-2 text-[11px] text-muted">
+              <span className="font-semibold text-ink">Dry Run result:</span> tier{' '}
+              <span className="font-mono text-accent">{bgSimulation.tier}</span> · action{' '}
+              <span className="font-mono text-ink">{bgSimulation.action}</span> · manual lock{' '}
+              <span className="font-mono text-ink">{String(bgSimulation.manual_start_required)}</span> · would notify{' '}
+              <span className="font-mono text-ink">{String(bgSimulation.would_notify)}</span> · would poweroff{' '}
+              <span className="font-mono text-ink">{String(bgSimulation.would_poweroff)}</span>
+              {bgSimulation.poweroff_result ? (
+                <>
+                  {' '}
+                  · poweroff result <span className="font-mono text-amber">{bgSimulation.poweroff_result}</span>
+                </>
+              ) : null}
+            </div>
+          )}
+
+          {bgTestResult && (
+            <div className="rounded-lg border border-line bg-tile px-3 py-2 text-[11px] text-muted">
+              <span className="font-semibold text-ink">Test Notification:</span> {bgTestResult.message}{' '}
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {Object.entries(bgTestResult.results || {}).map(([channel, result]) => (
+                  <span
+                    key={channel}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      result.sent
+                        ? 'border-emerald/30 bg-emerald/10 text-emerald'
+                        : 'border-line2 bg-panel text-muted'
+                    }`}
+                  >
+                    {channel}: {result.detail}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </Card>
 

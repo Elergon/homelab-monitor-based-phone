@@ -35,7 +35,10 @@ homelab-monitor-based-phone/
 │   └── cctv-setup-guide.md         # Reusable prompt so users can adapt any IP camera brand
 ├── scripts/
 │   ├── bootstrap-termux.sh         # Installs Termux deps, prepares $DATA_DIR, builds PWA
-│   ├── watchdog.sh                 # Self-healing service supervisor + Termux:Boot entry
+│   ├── homelab.sh                  # 1-touch CLI (`homelab start|stop|status|test-cctv|tutorial`) & Termux:Widget installer
+│   ├── tutorial.sh                 # Interactive in-terminal Cold-Start & Recovery walkthrough
+│   ├── test-cctv.py                # Cross-platform CCTV DVRIP/RTSP/go2rtc troubleshooter (PC & A51)
+│   ├── watchdog.sh                 # Self-healing service + go2rtc supervisor & 3-tier Battery Guard
 │   └── pre-commit-secret-check.sh  # Blocks secrets, APKs, keys & personal emails in Git
 └── services/
     ├── dashboard/                  # Obsidian-dark offline 5-page PWA + FastAPI API Gateway (:8000)
@@ -64,6 +67,7 @@ homelab-monitor-based-phone/
 
 ## Documentation
 
+- [Cold-Start & Zero-Help Owner's Handbook (`docs/COLD-START-TUTORIAL.md`)](./docs/COLD-START-TUTORIAL.md)
 - [Master Architecture & Spec (`details.md`)](./details.md)
 - [Canonical Domain Glossary (`GLOSSARY.md`)](./GLOSSARY.md)
 - [Architectural Decision Records (`docs/adr/`)](./docs/adr/)

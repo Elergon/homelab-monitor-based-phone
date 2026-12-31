@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import os
 import threading
 import time
@@ -23,6 +24,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from battery_guard import BatteryGuard
 from display import AndroidSettingsAdapter, DisplayManager
 from storage import ThermalEventStore
 from telemetry import (
@@ -78,6 +80,8 @@ class Settings:
     cctv_quota_bytes: int
     temp_quota_bytes: int
     snapshot_quota_bytes: int
+    battery_guard_poll_seconds: float = 30.0
+    battery_guard_autostart: bool = True
 
     @classmethod
     def from_env(cls, env: dict[str, str] | os._Environ[str] | None = None) -> "Settings":
@@ -97,6 +101,10 @@ class Settings:
             cctv_quota_bytes=int(_env_float(source, "CCTV_CACHE_QUOTA_MB", 1024.0) * mib),
             temp_quota_bytes=int(_env_float(source, "TEMP_CACHE_QUOTA_MB", 100.0) * mib),
             snapshot_quota_bytes=int(_env_float(source, "SNAPSHOT_CACHE_QUOTA_MB", 1024.0) * mib),
+            battery_guard_poll_seconds=max(
+                0.05, _env_float(source, "BATTERY_GUARD_POLL_SECONDS", 30.0)
+            ),
+            battery_guard_autostart=_env_bool(source, "BATTERY_GUARD_AUTOSTART", True),
         )
 
 
@@ -146,6 +154,102 @@ class StorageInfo(BaseModel):
     percent: float
 
 
+class BatteryGuardSummary(BaseModel):
+    enabled: bool = True
+    tier: str = "normal"
+    current_tier: str
+    manual_start_required: bool
+    action: str
+    last_battery_percent: float | None = None
+    last_plugged: str | None = None
+    last_transition_utc: str | None = None
+    last_notified_tier: str | None = None
+    poweroff_attempted: bool = False
+    poweroff_result: str | None = None
+    recent_events: list[dict[str, Any]] = Field(default_factory=list)
+    checked_at_utc: str | None = None
+
+
+class BatteryGuardChannelView(BaseModel):
+    enabled: bool
+    configured: bool
+    masked_target: str
+
+
+class BatteryGuardStatusResponse(BatteryGuardSummary):
+    only_when_discharging: bool
+    tier1_shed_percent: float
+    tier2_stop_all_percent: float
+    tier3_shutdown_percent: float
+    non_essential_services: list[str]
+    attempt_device_poweroff: bool
+    channels: dict[str, BatteryGuardChannelView]
+    config: dict[str, Any]
+
+
+class BatteryGuardChannelUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    label: str | None = None
+    bot_token: str | None = None
+    chat_id: str | None = None
+    webhook_url: str | None = None
+    server_url: str | None = None
+    topic: str | None = None
+    token: str | None = None
+    url: str | None = None
+    auth_header: str | None = None
+
+
+class BatteryGuardConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    only_when_discharging: bool | None = None
+    tier1_shed_percent: float | None = Field(default=None, ge=0, le=100)
+    tier2_stop_all_percent: float | None = Field(default=None, ge=0, le=100)
+    tier3_shutdown_percent: float | None = Field(default=None, ge=0, le=100)
+    non_essential_services: list[str] | None = None
+    attempt_device_poweroff: bool | None = None
+    channels: dict[str, BatteryGuardChannelUpdate] | None = None
+
+
+class BatteryGuardTestNotifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message: str | None = None
+    tier: str | None = None
+    title: str | None = None
+    event: str | None = None
+    battery_percent: float | None = None
+
+
+class BatteryGuardTestNotifyResponse(BaseModel):
+    sent: bool
+    message: str
+    tier: str
+    results: dict[str, Any] = Field(default_factory=dict)
+    channels: dict[str, BatteryGuardChannelView] = Field(default_factory=dict)
+
+
+class BatteryGuardSimulateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    percentage: float = Field(..., ge=0, le=100)
+    plugged: str = "UNPLUGGED"
+    status: str = "DISCHARGING"
+    dry_run: bool = True
+
+
+class BatteryGuardSimulateResponse(BatteryGuardSummary):
+    dry_run: bool = True
+    transitioned: bool = False
+    previous_tier: str | None = None
+    previous_action: str | None = None
+    is_discharging: bool = False
+    notified: bool = False
+    would_notify: bool = False
+    would_poweroff: bool = False
+    notification: dict[str, Any] | None = None
+
+
 class TelemetryResponse(BaseModel):
     timestamp_utc: str
     host_model: str
@@ -154,6 +258,7 @@ class TelemetryResponse(BaseModel):
     memory: MemoryInfo
     storage: StorageInfo
     uptime_seconds: float
+    battery_guard: BatteryGuardSummary | None = None
 
 
 class ThermalEventItem(BaseModel):
@@ -377,11 +482,13 @@ def create_app(
     *,
     telemetry_reader: TelemetryReader | None = None,
     display_manager: DisplayManager | None = None,
+    battery_guard: BatteryGuard | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     started_at = time.monotonic()
 
     reader = telemetry_reader or TelemetryReader(cfg.data_dir)
+    guard = battery_guard or BatteryGuard(cfg.data_dir, env=os.environ)
     thermal_store = ThermalEventStore(cfg.data_dir / "thermal_events.db")
     cache_manager = CacheManager(
         cfg.logs_dir,
@@ -409,17 +516,38 @@ def create_app(
             except Exception:
                 pass
 
+    async def _battery_guard_loop() -> None:
+        interval = max(0.05, float(cfg.battery_guard_poll_seconds))
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                battery = reader.read_battery()
+                await guard.evaluate_async(
+                    percentage=float(battery.get("percentage", 100.0)),
+                    plugged=str(battery.get("plugged", "UNKNOWN")),
+                    status=str(battery.get("status", "UNKNOWN")),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - periodic guard never crashes sys-monitor
+                pass
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         cache_manager.ensure_dirs()
         display_manager.restore_if_expired()
         task = asyncio.create_task(_expiry_loop())
+        guard_task = asyncio.create_task(_battery_guard_loop()) if cfg.battery_guard_autostart else None
         try:
             yield
         finally:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            if guard_task is not None:
+                guard_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await guard_task
 
     app = FastAPI(
         title="Pocket Homelab — sys-monitor",
@@ -436,6 +564,7 @@ def create_app(
     app.state.cache_manager = cache_manager
     app.state.display_manager = display_manager
     app.state.thermal_debouncer = debouncer
+    app.state.battery_guard = guard
 
     install_common_handlers(app)
     install_security_middleware(app)
@@ -493,6 +622,10 @@ def create_app(
                 battery_percentage=float(battery.get("percentage", 0.0)),
                 recorded_at_epoch=now_epoch,
             )
+        try:
+            data["battery_guard"] = request.app.state.battery_guard.summary()
+        except Exception:  # noqa: BLE001
+            data["battery_guard"] = None
         return data
 
     @app.get(
@@ -605,6 +738,120 @@ def create_app(
     )
     def cancel_keep_awake(request: Request) -> dict[str, Any]:
         return request.app.state.display_manager.cancel_keep_awake()
+
+    # -- Phone-Only 3-Tier Battery Guard ----------------------------------
+    @app.get(
+        "/api/system/battery-guard",
+        response_model=BatteryGuardStatusResponse,
+        operation_id="get_battery_guard_status",
+        summary="Get Battery Guard status and policy",
+        description=(
+            "Returns the persisted phone-only 3-tier Battery Guard state, current action, "
+            "policy thresholds, recent events, and redacted notification channel status. "
+            "Never returns notification secrets."
+        ),
+        tags=["system"],
+    )
+    def get_battery_guard_status(request: Request) -> dict[str, Any]:
+        return request.app.state.battery_guard.status()
+
+    @app.put(
+        "/api/system/battery-guard/config",
+        response_model=BatteryGuardStatusResponse,
+        operation_id="update_battery_guard_config",
+        summary="Update Battery Guard policy and channel flags",
+        description=(
+            "Atomically updates Battery Guard policy thresholds, non-essential Service list, "
+            "poweroff attempt flag, and notification channel enable flags/secrets (secrets "
+            "persisted with chmod 600 and never returned). Requires Bearer authentication."
+        ),
+        tags=["system"],
+    )
+    def update_battery_guard_config(
+        payload: BatteryGuardConfigUpdate, request: Request
+    ) -> dict[str, Any]:
+        try:
+            return request.app.state.battery_guard.update_config(payload.model_dump(exclude_unset=True))
+        except ValueError as exc:
+            raise api_error(422, "invalid_battery_guard_config", str(exc)) from exc
+
+    @app.post(
+        "/api/system/battery-guard/test-notify",
+        response_model=BatteryGuardTestNotifyResponse,
+        operation_id="test_battery_guard_notification",
+        summary="Send a Battery Guard test notification",
+        description=(
+            "Dispatches a test notification across enabled Battery Guard channels using the "
+            "configured dispatcher without persisting state transitions. Requires Bearer authentication."
+        ),
+        tags=["system"],
+    )
+    async def test_battery_guard_notification(
+        request: Request,
+        payload: BatteryGuardTestNotifyRequest | None = Body(default=None),
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        if payload is not None:
+            if payload.message is not None:
+                kwargs["message"] = payload.message
+            if payload.tier is not None:
+                kwargs["tier"] = payload.tier
+            if payload.title is not None:
+                kwargs["title"] = payload.title
+            if payload.event is not None:
+                kwargs["event"] = payload.event
+            if payload.battery_percent is not None:
+                kwargs["battery_percent"] = payload.battery_percent
+        guard_instance = request.app.state.battery_guard
+        if hasattr(guard_instance, "test_notification_async"):
+            return await guard_instance.test_notification_async(**kwargs)
+        result = guard_instance.test_notification(**kwargs)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+    @app.post(
+        "/api/system/battery-guard/simulate",
+        response_model=BatteryGuardSimulateResponse,
+        operation_id="simulate_battery_guard",
+        summary="Simulate Battery Guard at a battery percentage",
+        description=(
+            "Evaluates the 3-tier Battery Guard state machine for a synthetic battery reading. "
+            "Defaults to dry_run=true without mutating persisted state or sending alerts. "
+            "Requires Bearer authentication."
+        ),
+        tags=["system"],
+    )
+    async def simulate_battery_guard(
+        payload: BatteryGuardSimulateRequest, request: Request
+    ) -> dict[str, Any]:
+        guard_instance = request.app.state.battery_guard
+        if payload.dry_run:
+            return guard_instance.simulate(
+                percentage=payload.percentage,
+                plugged=payload.plugged,
+                status=payload.status,
+                dry_run=True,
+            )
+        return await guard_instance.evaluate_async(
+            percentage=payload.percentage,
+            plugged=payload.plugged,
+            status=payload.status,
+        )
+
+    @app.post(
+        "/api/system/battery-guard/resume",
+        response_model=BatteryGuardStatusResponse,
+        operation_id="resume_from_battery_guard",
+        summary="Resume from a Battery Guard shutdown lock",
+        description=(
+            "Clears manual_start_required, resets the current tier to normal, and resets the "
+            "watchdog action file to normal. Requires Bearer authentication."
+        ),
+        tags=["system"],
+    )
+    def resume_from_battery_guard(request: Request) -> dict[str, Any]:
+        return request.app.state.battery_guard.resume()
 
     return app
 

@@ -3,11 +3,14 @@
 
 Starts sys-monitor, service-registry, clock-service, net-monitor, cctv-bridge,
 backup-sync, and dashboard gateway as separate processes matching ADR-0004.
+Optional --with-go2rtc also starts go2rtc using .scratch/go2rtc*.exe or a
+GO2RTC_BINARY found on PATH.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -44,7 +47,30 @@ def resolve_python() -> str:
     return sys.executable
 
 
+def resolve_go2rtc_binary(env: dict[str, str]) -> str | None:
+    configured = str(env.get("GO2RTC_BINARY", "")).strip()
+    if configured:
+        configured_path = Path(configured)
+        if configured_path.is_file():
+            return str(configured_path)
+        found = shutil.which(configured)
+        if found:
+            return found
+    scratch = REPO_ROOT / ".scratch"
+    if scratch.is_dir():
+        for pattern in ("go2rtc*.exe", "go2rtc*"):
+            for candidate in sorted(scratch.glob(pattern)):
+                if not candidate.is_file():
+                    continue
+                if pattern.endswith(".exe") or os.access(candidate, os.X_OK):
+                    if candidate.suffix.lower() in {".zip", ".txt", ".md", ".yaml", ".yml"}:
+                        continue
+                    return str(candidate)
+    return shutil.which("go2rtc")
+
+
 def main() -> int:
+    with_go2rtc = "--with-go2rtc" in sys.argv[1:]
     env = load_dotenv(REPO_ROOT / ".env")
     env.setdefault("DATA_DIR", str(REPO_ROOT / "data"))
     env.setdefault("LOGS_DIR", str(REPO_ROOT / "logs"))
@@ -93,10 +119,31 @@ def main() -> int:
         procs.append((name, port, proc))
         print(f"[START] {name:18s} -> http://{host}:{port} (pid={proc.pid})")
 
+    if with_go2rtc:
+        go2rtc_bin = resolve_go2rtc_binary(env)
+        if not go2rtc_bin:
+            print("[SKIP] go2rtc: binary not found via GO2RTC_BINARY, PATH, or .scratch/go2rtc*.exe")
+        else:
+            config_path = Path(env["DATA_DIR"]) / "go2rtc.yaml"
+            deadline = time.time() + 5.0
+            while time.time() < deadline and not config_path.exists():
+                time.sleep(0.1)
+            go2rtc_port = int(env.get("GO2RTC_PORT", "1984"))
+            cmd = [go2rtc_bin]
+            if config_path.exists():
+                cmd.extend(["-c", str(config_path)])
+            proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env)
+            procs.append(("go2rtc", go2rtc_port, proc))
+            config_note = str(config_path) if config_path.exists() else "(default config)"
+            print(f"[START] {'go2rtc':18s} -> http://127.0.0.1:{go2rtc_port} (pid={proc.pid}, config={config_note})")
+
     time.sleep(2.0)
     print("\nHealth check:")
     for name, port, _proc in procs:
-        url = f"http://127.0.0.1:{port}/health"
+        if name == "go2rtc":
+            url = f"http://127.0.0.1:{port}/api/streams"
+        else:
+            url = f"http://127.0.0.1:{port}/health"
         try:
             with urllib.request.urlopen(url, timeout=3) as resp:
                 print(f"  [OK]   {name:18s} ({resp.status})")

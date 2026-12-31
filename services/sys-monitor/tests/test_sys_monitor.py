@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -11,6 +12,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,6 +21,7 @@ os.environ.setdefault("DATA_DIR", str(Path(_BOOT_DIR) / "data"))
 os.environ.setdefault("LOGS_DIR", str(Path(_BOOT_DIR) / "logs"))
 os.environ.setdefault("CACHE_DIR", str(Path(_BOOT_DIR) / "caches"))
 os.environ.setdefault("API_BEARER_TOKEN", "test-secret-token-12345")
+os.environ["BATTERY_GUARD_AUTOSTART"] = "false"
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
 if str(SERVICE_DIR) not in sys.path:
@@ -54,6 +57,8 @@ def make_settings(tmp_path: Path, **overrides) -> app_module.Settings:
         cctv_quota_bytes=1024 * 1024 * 1024,
         temp_quota_bytes=100 * 1024 * 1024,
         snapshot_quota_bytes=1024 * 1024 * 1024,
+        battery_guard_poll_seconds=30.0,
+        battery_guard_autostart=False,
     )
     values.update(overrides)
     return app_module.Settings(**values)
@@ -659,3 +664,329 @@ def test_display_off_android_falls_back_gracefully(tmp_path):
 
 def test_utc_now_iso_format():
     assert utc_now_iso(0) == "1970-01-01T00:00:00Z"
+
+
+# ---------------------------------------------------------------------------
+# Battery Guard notifier + 3-tier state machine + API endpoints
+# ---------------------------------------------------------------------------
+
+def test_notifier_redaction_and_dispatch_with_injected_dependencies(tmp_path):
+    from notifier import Notifier, redact_channels
+
+    requests: list[httpx.Request] = []
+    commands: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    def runner(cmd, timeout=3.0):
+        commands.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    config = {
+        "telegram": {"enabled": True, "bot_token": "TEST_TG_TOKEN_PLACEHOLDER", "chat_id": "12345678"},
+        "discord": {"enabled": True, "webhook_url": "https://discord.example/api/webhooks/111/FAKE_WEBHOOK_TOKEN"},
+        "ntfy": {
+            "enabled": True,
+            "server_url": "https://ntfy.example",
+            "topic": "homelab-test-topic",
+            "token": "FAKE_NTFY_TOKEN",
+        },
+        "webhook": {
+            "enabled": True,
+            "url": "https://alerts.example/hook/FAKE_HOOK_KEY",
+            "auth_header": "Bearer FAKE_AUTH_HEADER",
+        },
+        "termux_local": {"enabled": True},
+    }
+    redacted = redact_channels(config)
+    serialized = json.dumps(redacted)
+    for secret in (
+        "TEST_TG_TOKEN_PLACEHOLDER",
+        "12345678",
+        "FAKE_WEBHOOK_TOKEN",
+        "homelab-test-topic",
+        "FAKE_NTFY_TOKEN",
+        "FAKE_HOOK_KEY",
+        "FAKE_AUTH_HEADER",
+    ):
+        assert secret not in serialized
+    for name in ("telegram", "discord", "ntfy", "webhook", "termux_local"):
+        assert set(redacted[name]) == {"enabled", "configured", "masked_target"}
+        assert redacted[name]["configured"] is True
+
+    notifier = Notifier(
+        config,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        command_runner=runner,
+    )
+    result = asyncio.run(
+        notifier.notify(
+            "Battery Guard test message",
+            event="battery_guard",
+            tier="tier1_shed",
+            battery_percent=55.0,
+            timestamp_utc="2026-01-01T00:00:00Z",
+        )
+    )
+    assert len(requests) == 4
+    by_host = {request.url.host: request for request in requests}
+    assert by_host["api.telegram.org"].url.path == "/botTEST_TG_TOKEN_PLACEHOLDER/sendMessage"
+    assert json.loads(by_host["api.telegram.org"].content) == {
+        "chat_id": "12345678",
+        "text": "Battery Guard test message",
+    }
+    assert json.loads(by_host["discord.example"].content) == {"content": "Battery Guard test message"}
+    assert str(by_host["ntfy.example"].url) == "https://ntfy.example/homelab-test-topic"
+    assert by_host["ntfy.example"].headers["authorization"] == "Bearer FAKE_NTFY_TOKEN"
+    webhook_body = json.loads(by_host["alerts.example"].content)
+    assert webhook_body == {
+        "event": "battery_guard",
+        "tier": "tier1_shed",
+        "battery_percent": 55.0,
+        "message": "Battery Guard test message",
+        "timestamp_utc": "2026-01-01T00:00:00Z",
+    }
+    assert by_host["alerts.example"].headers["authorization"] == "Bearer FAKE_AUTH_HEADER"
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert cmd[:2] == ["termux-notification", "--id"]
+    assert "homelab-battery-guard" in cmd
+    assert "--priority" in cmd and "high" in cmd
+    assert "--title" in cmd and "--content" in cmd
+    assert all(item["sent"] is True for item in result.values())
+
+    # All external channels are disabled by default and no network client is created.
+    default_notifier = Notifier()
+    redacted_default = redact_channels(default_notifier.config)
+    assert redacted_default["telegram"]["enabled"] is False
+    assert redacted_default["discord"]["enabled"] is False
+    assert redacted_default["ntfy"]["enabled"] is False
+    assert redacted_default["webhook"]["enabled"] is False
+    assert redacted_default["termux_local"]["enabled"] is True
+
+
+def test_battery_guard_three_tiers_lock_resume_poweroff_and_simulate(tmp_path):
+    from battery_guard import BatteryGuard
+
+    class FakeNotifier:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def notify(self, message, **kwargs):
+            self.calls.append({"message": message, **kwargs})
+            return {"termux_local": {"enabled": True, "sent": True, "detail": "sent"}}
+
+    data_dir = tmp_path / "data"
+    notifier = FakeNotifier()
+    poweroff_calls: list[list[str]] = []
+
+    def failing_poweroff(cmd, timeout=3.0):
+        poweroff_calls.append(list(cmd))
+        return SimpleNamespace(returncode=1, stdout="", stderr="permission denied")
+
+    guard = BatteryGuard(
+        data_dir,
+        env={},
+        notifier=notifier,
+        command_runner=failing_poweroff,
+        now_fn=lambda: 1_700_000_000.0,
+    )
+    assert (data_dir / "battery_guard_config.json").exists()
+    assert (data_dir / "battery_guard_secrets.json").exists()
+    assert (data_dir / "battery_guard_state.json").exists()
+    assert (data_dir / "battery_guard.action").read_text(encoding="utf-8").strip() == "normal"
+    assert (data_dir / "battery_guard_config.json").read_text(encoding="utf-8").find("TELEGRAM") == -1
+
+    normal = guard.evaluate(70.0, "UNPLUGGED", "DISCHARGING")
+    assert normal["current_tier"] == "normal"
+    assert normal["action"] == "normal"
+    assert normal["manual_start_required"] is False
+
+    tier1 = guard.evaluate(60.0, "UNPLUGGED", "DISCHARGING")
+    assert tier1["current_tier"] == "tier1_shed"
+    assert tier1["action"] == "shed_non_essential"
+    assert tier1["manual_start_required"] is False
+    assert (data_dir / "battery_guard.action").read_text(encoding="utf-8").strip() == "shed_non_essential"
+    assert len(notifier.calls) == 1
+    # Same tier does not spam another alert.
+    guard.evaluate(58.0, "UNPLUGGED", "DISCHARGING")
+    assert len(notifier.calls) == 1
+
+    # Plugged in while in tier1 auto-restores normal.
+    restored = guard.evaluate(90.0, "PLUGGED_AC", "CHARGING")
+    assert restored["current_tier"] == "normal"
+    assert restored["action"] == "normal"
+
+    tier2 = guard.evaluate(45.0, "UNPLUGGED", "DISCHARGING")
+    assert tier2["current_tier"] == "tier2_stop_all"
+    assert tier2["action"] == "stop_all"
+    assert tier2["manual_start_required"] is True
+    assert (data_dir / "battery_guard.action").read_text(encoding="utf-8").strip() == "stop_all"
+    assert len(notifier.calls) == 2
+
+    # Manual lock stays locked even after charging back up.
+    locked = guard.evaluate(95.0, "PLUGGED_AC", "CHARGING")
+    assert locked["current_tier"] == "tier2_stop_all"
+    assert locked["manual_start_required"] is True
+    assert locked["action"] == "stop_all"
+
+    resumed = guard.resume()
+    assert resumed["manual_start_required"] is False
+    assert resumed["action"] == "normal"
+    assert resumed["current_tier"] == "normal"
+    assert (data_dir / "battery_guard.action").read_text(encoding="utf-8").strip() == "normal"
+
+    tier3 = guard.evaluate(38.0, "UNPLUGGED", "DISCHARGING")
+    assert tier3["current_tier"] == "tier3_shutdown"
+    assert tier3["action"] == "shutdown_phone"
+    assert tier3["manual_start_required"] is True
+    assert tier3["poweroff_attempted"] is True
+    assert tier3["poweroff_result"] == "denied_staying_idle_all_services_off"
+    assert poweroff_calls
+    assert any(call[0] == "svc" for call in poweroff_calls)
+    assert notifier.calls[-1]["tier"] == "tier3_shutdown"
+    assert "SOS" in notifier.calls[-1]["message"]
+    assert (data_dir / "battery_guard.action").read_text(encoding="utf-8").strip() == "shutdown_phone"
+
+    # Resume resets lock; simulate dry-run never mutates files or sends alerts.
+    guard.resume()
+    before_state = (data_dir / "battery_guard_state.json").read_text(encoding="utf-8")
+    before_action = (data_dir / "battery_guard.action").read_text(encoding="utf-8")
+    calls_before = len(notifier.calls)
+    simulated = guard.simulate(35.0, "UNPLUGGED", "DISCHARGING", dry_run=True)
+    assert simulated["current_tier"] == "tier3_shutdown"
+    assert simulated["action"] == "shutdown_phone"
+    assert simulated["manual_start_required"] is True
+    assert simulated["dry_run"] is True
+    assert (data_dir / "battery_guard_state.json").read_text(encoding="utf-8") == before_state
+    assert (data_dir / "battery_guard.action").read_text(encoding="utf-8") == before_action
+    assert len(notifier.calls) == calls_before
+
+    # Recent events are capped at 30 and secrets stay out of state/config responses.
+    for pct in range(70, 40, -1):
+        guard.evaluate(float(pct), "UNPLUGGED", "DISCHARGING")
+    status = guard.status()
+    assert len(status["recent_events"]) <= 30
+    assert "TEST_TG_TOKEN_PLACEHOLDER" not in json.dumps(status)
+    assert status["channels"]["termux_local"]["enabled"] is True
+
+
+def test_battery_guard_endpoints_auth_simulate_config_and_telemetry(tmp_path):
+    settings = make_settings(tmp_path)
+    client, app = make_client(tmp_path, settings=settings)
+
+    status_resp = client.get("/api/system/battery-guard")
+    assert status_resp.status_code == 200
+    body = status_resp.json()
+    assert body["current_tier"] == "normal"
+    assert body["action"] == "normal"
+    assert body["manual_start_required"] is False
+    assert body["channels"]["telegram"]["enabled"] is False
+    assert body["channels"]["termux_local"]["enabled"] is True
+
+    openapi = client.get("/openapi.json").json()
+    expected = {
+        ("/api/system/battery-guard", "get"): "get_battery_guard_status",
+        ("/api/system/battery-guard/config", "put"): "update_battery_guard_config",
+        ("/api/system/battery-guard/test-notify", "post"): "test_battery_guard_notification",
+        ("/api/system/battery-guard/simulate", "post"): "simulate_battery_guard",
+        ("/api/system/battery-guard/resume", "post"): "resume_from_battery_guard",
+    }
+    for (path, method), op_id in expected.items():
+        op = openapi["paths"][path][method]
+        assert op["operationId"] == op_id
+        assert op["summary"] and op["description"] and op["tags"]
+
+    for method, path, payload in (
+        ("PUT", "/api/system/battery-guard/config", {"enabled": True}),
+        ("POST", "/api/system/battery-guard/test-notify", None),
+        ("POST", "/api/system/battery-guard/simulate", {"percentage": 55.0}),
+        ("POST", "/api/system/battery-guard/resume", None),
+    ):
+        if payload is None:
+            resp = client.request(method, path)
+        else:
+            resp = client.request(method, path, json=payload)
+        assert resp.status_code == 401, (method, path)
+        assert resp.json()["error"]["code"] == "unauthorized"
+
+    updated = client.put(
+        "/api/system/battery-guard/config",
+        json={
+            "tier1_shed_percent": 70,
+            "tier2_stop_all_percent": 55,
+            "tier3_shutdown_percent": 45,
+            "channels": {
+                "telegram": {
+                    "enabled": True,
+                    "bot_token": "TEST_BOT_TOKEN_PLACEHOLDER",
+                    "chat_id": "999999",
+                }
+            },
+        },
+        headers=AUTH,
+    )
+    assert updated.status_code == 200
+    updated_body = updated.json()
+    assert updated_body["tier1_shed_percent"] == 70.0
+    assert updated_body["channels"]["telegram"]["enabled"] is True
+    assert updated_body["channels"]["telegram"]["configured"] is True
+    assert "TEST_BOT_TOKEN_PLACEHOLDER" not in updated.text
+    assert "999999" not in updated.text
+
+    sim = client.post(
+        "/api/system/battery-guard/simulate",
+        json={"percentage": 50.0, "plugged": "UNPLUGGED", "status": "DISCHARGING"},
+        headers=AUTH,
+    )
+    assert sim.status_code == 200
+    sim_body = sim.json()
+    assert sim_body["dry_run"] is True
+    assert sim_body["current_tier"] == "tier2_stop_all"
+    assert sim_body["action"] == "stop_all"
+    assert sim_body["manual_start_required"] is True
+    # Dry run did not change persisted status.
+    assert client.get("/api/system/battery-guard").json()["current_tier"] == "normal"
+
+    applied = client.post(
+        "/api/system/battery-guard/simulate",
+        json={
+            "percentage": 50.0,
+            "plugged": "UNPLUGGED",
+            "status": "DISCHARGING",
+            "dry_run": False,
+        },
+        headers=AUTH,
+    )
+    assert applied.status_code == 200
+    assert applied.json()["current_tier"] == "tier2_stop_all"
+    assert client.get("/api/system/battery-guard").json()["manual_start_required"] is True
+
+    resumed = client.post("/api/system/battery-guard/resume", headers=AUTH)
+    assert resumed.status_code == 200
+    assert resumed.json()["manual_start_required"] is False
+    assert resumed.json()["action"] == "normal"
+
+    # Test notify endpoint is deterministic and returns redacted channels.
+    # Use the real guard with a recording notifier to avoid any external command.
+    class RecordingNotifier:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def notify(self, message, **kwargs):
+            self.calls.append(message)
+            return {"termux_local": {"enabled": True, "sent": True, "detail": "sent"}}
+
+    recording = RecordingNotifier()
+    app.state.battery_guard._notifier = recording
+    test_notify = client.post("/api/system/battery-guard/test-notify", headers=AUTH)
+    assert test_notify.status_code == 200
+    assert test_notify.json()["sent"] is True
+    assert recording.calls
+
+    telemetry = client.get("/api/system/telemetry").json()
+    assert telemetry["battery_guard"] is not None
+    assert telemetry["battery_guard"]["current_tier"] == "normal"
+    assert "TEST_BOT_TOKEN_PLACEHOLDER" not in json.dumps(telemetry)

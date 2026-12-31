@@ -7,7 +7,7 @@ import {
   getStoredToken,
   storeToken,
 } from '../lib/api';
-import type { AuthStatus } from '../lib/types';
+import type { AuthStatus, DisplayStatus } from '../lib/types';
 import { Icon, type IconName } from './Icon';
 import { Button, Field, Modal } from './Ui';
 
@@ -27,7 +27,7 @@ const NAV_ITEMS: NavEntry[] = [
     shortLabel: 'Home',
     icon: 'home',
     title: 'Home',
-    subtitle: 'Command Overview',
+    subtitle: 'Skylight Command Overview',
   },
   {
     path: '/cctv',
@@ -35,33 +35,52 @@ const NAV_ITEMS: NavEntry[] = [
     shortLabel: 'CCTV',
     icon: 'camera',
     title: 'CCTV',
-    subtitle: 'Camera Feeds & Recording Timeline',
+    subtitle: 'Camera Feeds · Live Video · Recording Timeline',
   },
   {
     path: '/clock',
-    label: 'Clock & Alarms',
+    label: 'Clock',
     shortLabel: 'Clock',
     icon: 'clock',
-    title: 'Clock & Alarms',
-    subtitle: 'Clock Alarms · Timers · Stopwatch',
+    title: 'Clock',
+    subtitle: 'Clock Alarms · Timers',
   },
   {
     path: '/services',
-    label: 'Services & Network',
+    label: 'Network',
     shortLabel: 'Network',
     icon: 'network',
-    title: 'Services & Network',
+    title: 'Network',
     subtitle: 'Service Clusters · Connectivity Blackbox · Home Wi-Fi QR',
   },
   {
     path: '/settings',
-    label: 'Phone & Settings',
+    label: 'Settings',
     shortLabel: 'Settings',
     icon: 'settings',
-    title: 'Phone & Settings',
-    subtitle: 'Primary Host Telemetry · Cache Quota · Service Registry · Backups',
+    title: 'Settings',
+    subtitle: 'Primary Host · Battery Guard · Cache Quota · Backups',
+  },
+  {
+    path: '/guide',
+    label: 'Guide',
+    shortLabel: 'Guide',
+    icon: 'book',
+    title: 'Guide',
+    subtitle: 'Cold-Start · CCTV · Battery Guard · Recovery',
   },
 ];
+
+interface WakeLockSentinelLike {
+  released?: boolean;
+  release: () => Promise<void>;
+}
+
+type WakeLockNavigator = Navigator & {
+  wakeLock?: {
+    request: (type: 'screen') => Promise<WakeLockSentinelLike>;
+  };
+};
 
 function normalizePath(path: string): string {
   if (!path || path === '/') return '/';
@@ -80,7 +99,9 @@ export function Layout({
   children: ReactNode;
 }) {
   const { prefs, notify, navigate } = useApp();
-  const current = NAV_ITEMS.find((item) => item.path === normalizePath(path)) || NAV_ITEMS[0];
+  const currentPath = normalizePath(path);
+  const isHome = currentPath === '/';
+  const current = NAV_ITEMS.find((item) => item.path === currentPath) || NAV_ITEMS[0];
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     auth_configured: false,
     authenticated: false,
@@ -88,7 +109,6 @@ export function Layout({
   const [tokenInput, setTokenInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
-  const [now, setNow] = useState(() => new Date());
   const [drift, setDrift] = useState(false);
   const lastActivity = useRef(Date.now());
 
@@ -104,11 +124,6 @@ export function Layout({
   useEffect(() => {
     void refreshAuth();
   }, [refreshAuth, path]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     const touch = () => {
@@ -134,6 +149,50 @@ export function Layout({
       window.clearInterval(timer);
     };
   }, [prefs.oled_pixel_shift]);
+
+  // Request a Screen Wake Lock while a Keep Awake Window is active on localhost/HTTPS.
+  useEffect(() => {
+    let sentinel: WakeLockSentinelLike | null = null;
+    let cancelled = false;
+    const syncWakeLock = async () => {
+      try {
+        const display = await apiGet<DisplayStatus>('/api/display/timeout');
+        const secure = Boolean(window.isSecureContext) ||
+          ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+        const wakeLock = (navigator as WakeLockNavigator).wakeLock;
+        if (display.keep_awake_active && secure && wakeLock && !sentinel) {
+          const acquired = await wakeLock.request('screen');
+          if (cancelled) {
+            await acquired.release();
+            return;
+          }
+          sentinel = acquired;
+        } else if ((!display.keep_awake_active || !secure) && sentinel) {
+          const previous = sentinel;
+          sentinel = null;
+          await previous.release();
+        }
+      } catch {
+        /* Screen Wake Lock is optional and may be denied by browser policy. */
+      }
+    };
+    void syncWakeLock();
+    const timer = window.setInterval(() => void syncWakeLock(), 10000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void syncWakeLock();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (sentinel) {
+        const previous = sentinel;
+        sentinel = null;
+        void previous.release().catch(() => undefined);
+      }
+    };
+  }, []);
 
   const openAuthModal = () => {
     setTokenInput(getStoredToken());
@@ -196,14 +255,14 @@ export function Layout({
   return (
     <div className="app-shell min-w-0">
       <nav className="nav-rail" aria-label="Dashboard navigation">
-        <div className="nav-brand hidden w-full shrink-0 flex-col items-center gap-1 pb-2 pt-1 text-accent">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-accent/30 bg-accent/10 shadow-teal">
-            <Icon name="home" size={20} />
+        <div className="nav-brand hidden w-full shrink-0 flex-col items-center gap-1 pb-1 pt-1">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-tile text-accent">
+            <Icon name="home" size={18} />
           </div>
-          <span className="font-mono text-[9px] font-semibold uppercase tracking-widest text-faint">Homelab</span>
+          <span className="font-mono text-[8px] font-semibold uppercase tracking-widest text-faint">Homelab</span>
         </div>
         {NAV_ITEMS.map((item) => {
-          const active = normalizePath(path) === item.path;
+          const active = currentPath === item.path;
           return (
             <button
               key={item.path}
@@ -213,7 +272,7 @@ export function Layout({
               className={`nav-item ${active ? 'active' : ''}`}
               aria-current={active ? 'page' : undefined}
             >
-              <Icon name={item.icon} size={21} />
+              <Icon name={item.icon} size={18} />
               <span className="max-w-full truncate font-medium">{item.shortLabel}</span>
             </button>
           );
@@ -223,35 +282,44 @@ export function Layout({
           type="button"
           onClick={openAuthModal}
           title="Bearer token status"
-          className={`nav-auth hidden w-full shrink-0 flex-col items-center gap-1 rounded-xl border px-1 py-2 text-[9px] font-semibold ${authTone}`}
+          className={`nav-auth flex shrink-0 items-center justify-center border ${authTone}`}
         >
-          <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={16} />
-          <span className="max-w-full truncate">{authStatus.authenticated ? 'Unlocked' : 'Auth'}</span>
+          <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={15} />
+          <span className="max-w-full truncate">{authStatus.authenticated ? 'Unlocked' : 'Lock'}</span>
         </button>
       </nav>
 
       <div className="main-area min-w-0">
         <div className={drift ? 'oled-drift min-w-0' : 'min-w-0'}>
-          <header className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-accent">Pocket Homelab</p>
-              <h1 className="truncate text-xl font-semibold tracking-tight text-ink sm:text-2xl">{current.title}</h1>
-              <p className="truncate text-xs text-muted">{current.subtitle}</p>
-            </div>
-            <div className="flex min-w-0 shrink-0 items-center gap-2">
-              <span className="hidden font-mono text-xs tabular-nums text-muted sm:inline">
-                {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-              </span>
-              <button
-                type="button"
-                onClick={openAuthModal}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${authTone}`}
-              >
-                <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={13} />
-                <span className="whitespace-nowrap">{authLabel}</span>
-              </button>
-            </div>
-          </header>
+          {!isHome && (
+            <header className="mb-2 flex min-h-[36px] min-w-0 items-center justify-between gap-2 border-b border-line pb-1.5">
+              <div className="flex min-w-0 items-baseline gap-2">
+                <h1 className="truncate text-base font-semibold tracking-tight text-ink">{current.title}</h1>
+                <p className="hidden truncate text-[11px] text-muted sm:inline">{current.subtitle}</p>
+              </div>
+              <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+                {currentPath !== '/guide' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/guide')}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-tile px-2 py-1 text-[10px] font-semibold text-muted hover:text-ink"
+                    title="Open Cold-Start Guide"
+                  >
+                    <Icon name="book" size={12} />
+                    <span>Guide</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={openAuthModal}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${authTone}`}
+                >
+                  <Icon name={authStatus.authenticated ? 'unlock' : 'lock'} size={13} />
+                  <span className="whitespace-nowrap">{authLabel}</span>
+                </button>
+              </div>
+            </header>
+          )}
 
           <main className="min-w-0">{children}</main>
         </div>

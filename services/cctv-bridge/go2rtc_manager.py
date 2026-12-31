@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+import httpx
 import yaml
 
 from adapters.base import CameraAdapter, CameraConfig
@@ -94,10 +95,16 @@ class Go2rtcManager:
         *,
         base_url: str = "http://127.0.0.1:1984",
         binary: str = "go2rtc",
+        webrtc_listen: str | None = None,
+        rtsp_listen: str | None = None,
+        client_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.config_path = Path(config_path)
         self.base_url = base_url.rstrip("/")
         self.binary = binary
+        self.webrtc_listen = webrtc_listen
+        self.rtsp_listen = rtsp_listen
+        self._client_factory = client_factory
         self.last_written_at_epoch: float | None = None
 
     def _listen_address(self) -> str:
@@ -106,6 +113,14 @@ class Go2rtcManager:
         port = parsed.port or 1984
         return f"{host}:{port}"
 
+    def _resolve_webrtc_listen(self) -> str:
+        env_value = os.environ.get("GO2RTC_WEBRTC_LISTEN", "").strip()
+        return (self.webrtc_listen or env_value or ":8555").strip() or ":8555"
+
+    def _resolve_rtsp_listen(self) -> str:
+        env_value = os.environ.get("GO2RTC_RTSP_LISTEN", "").strip()
+        return (self.rtsp_listen or env_value or "127.0.0.1:8554").strip() or "127.0.0.1:8554"
+
     def build_config(
         self, cameras: list[CameraConfig], adapters: dict[str, CameraAdapter]
     ) -> dict[str, Any]:
@@ -113,13 +128,25 @@ class Go2rtcManager:
         for camera in cameras:
             adapter = adapters[camera.id]
             sources = adapter.go2rtc_source_urls()
-            streams[f"{camera.id}_sub"] = [sources["sub"]]
-            streams[f"{camera.id}_main"] = [sources["main"]]
+            extra_getter = getattr(adapter, "go2rtc_extra_sources", None)
+            extra = extra_getter() if callable(extra_getter) else {}
+            if not isinstance(extra, dict):
+                extra = {}
+            sub_urls = [sources["sub"]]
+            for url in extra.get("sub") or []:
+                if url and url not in sub_urls:
+                    sub_urls.append(url)
+            main_urls = [sources["main"]]
+            for url in extra.get("main") or []:
+                if url and url not in main_urls:
+                    main_urls.append(url)
+            streams[f"{camera.id}_sub"] = sub_urls
+            streams[f"{camera.id}_main"] = main_urls
         listen = self._listen_address()
         return {
             "api": {"listen": listen},
-            "rtsp": {"listen": "127.0.0.1:8554"},
-            "webrtc": {"listen": listen},
+            "rtsp": {"listen": self._resolve_rtsp_listen()},
+            "webrtc": {"listen": self._resolve_webrtc_listen()},
             "log": {"level": "warning"},
             "streams": streams,
         }
@@ -155,3 +182,43 @@ class Go2rtcManager:
         self, cameras: list[CameraConfig], adapters: dict[str, CameraAdapter]
     ) -> Path:
         return self.write_config(cameras, adapters)
+
+    async def probe_go2rtc(self, timeout: float = 1.5) -> dict[str, Any]:
+        """Query go2rtc /api/streams and report running state and stream names."""
+        factory = self._client_factory or (
+            lambda: httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+        )
+        try:
+            async with factory() as client:
+                response = await client.get(f"{self.base_url}/api/streams")
+            if response.status_code != 200:
+                return {
+                    "running": False,
+                    "streams": [],
+                    "error": f"http_{response.status_code}",
+                }
+            payload: Any = None
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            streams: list[str] = []
+            if isinstance(payload, dict):
+                nested = payload.get("streams")
+                if isinstance(nested, dict):
+                    streams = [str(key) for key in nested.keys()]
+                elif isinstance(nested, list):
+                    streams = [
+                        str(item.get("name", item)) if isinstance(item, dict) else str(item)
+                        for item in nested
+                    ]
+                else:
+                    streams = [str(key) for key in payload.keys()]
+            elif isinstance(payload, list):
+                streams = [
+                    str(item.get("name", item)) if isinstance(item, dict) else str(item)
+                    for item in payload
+                ]
+            return {"running": True, "streams": streams, "error": None}
+        except Exception as exc:  # noqa: BLE001
+            return {"running": False, "streams": [], "error": exc.__class__.__name__}

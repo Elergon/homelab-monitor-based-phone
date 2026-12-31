@@ -24,9 +24,9 @@ def utc_now_iso() -> str:
 def atomic_write_json(path: str | os.PathLike[str], payload: Any) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
     data = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False)
     with _ATOMIC_LOCK:
+        tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}.{threading.get_ident()}")
         try:
             with open(tmp, "w", encoding="utf-8") as handle:
                 handle.write(data)
@@ -50,11 +50,12 @@ def atomic_write_json(path: str | os.PathLike[str], payload: Any) -> None:
 
 
 def read_json(path: str | os.PathLike[str], default: Any = None) -> Any:
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
-        return default
+    with _ATOMIC_LOCK:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                return json.load(handle)
+        except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
+            return default
 
 
 class ServiceNotFoundError(KeyError):

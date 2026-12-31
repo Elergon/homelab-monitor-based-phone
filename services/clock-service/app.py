@@ -28,6 +28,7 @@ from scheduler import (
     SamsungClockMirror,
     compute_next_trigger,
     resolve_timezone,
+    resolve_timezone_name,
 )
 from store import ClockStore
 
@@ -104,7 +105,7 @@ class Settings:
             api_bearer_token=str(source.get("API_BEARER_TOKEN", "")),
             allow_insecure_dev_token=str(source.get("ALLOW_INSECURE_DEV_TOKEN", "")).strip().lower()
             in {"1", "true", "yes", "on"},
-            timezone=str(source.get("TIMEZONE", "UTC")).strip() or "UTC",
+            timezone=resolve_timezone_name(source.get("TIMEZONE"), env=source),
             default_alarm_sound_uri=str(source.get("DEFAULT_ALARM_SOUND_URI", "alarm")).strip()
             or "alarm",
         )

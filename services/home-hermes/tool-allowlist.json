@@ -41,6 +41,14 @@
       "description": "List recent Thermal Guard warning and critical events recorded on the Primary Host."
     },
     {
+      "operation_id": "get_battery_guard_status",
+      "method": "GET",
+      "path": "/api/system/battery-guard",
+      "service": "sys-monitor",
+      "access": "read",
+      "description": "Read the phone-only 3-tier Battery Guard state, current action, policy thresholds, recent events, and redacted notification channel status."
+    },
+    {
       "operation_id": "get_cache_quotas",
       "method": "GET",
       "path": "/api/system/caches",
@@ -143,6 +151,14 @@
       "service": "cctv-bridge",
       "access": "read",
       "description": "Read detailed camera reconnect backoff state, Sub-Stream warm status, signal drop count, and last-good snapshot timestamp."
+    },
+    {
+      "operation_id": "diagnose_camera",
+      "method": "GET",
+      "path": "/api/cameras/{camera_id}/diagnostics",
+      "service": "cctv-bridge",
+      "access": "read",
+      "description": "Diagnose camera DVRIP, RTSP, ONVIF, and HTTP port reachability, Sofia DVRIP login status, and go2rtc running state."
     },
     {
       "operation_id": "list_camera_recordings",
@@ -287,6 +303,38 @@
       "service": "sys-monitor",
       "access": "write",
       "description": "Prune logs and cache files FIFO within Cache Quota scopes safely."
+    },
+    {
+      "operation_id": "update_battery_guard_config",
+      "method": "PUT",
+      "path": "/api/system/battery-guard/config",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Update Battery Guard policy thresholds, non-essential Service list, poweroff attempt flag, and redacted-safe notification channel configuration."
+    },
+    {
+      "operation_id": "test_battery_guard_notification",
+      "method": "POST",
+      "path": "/api/system/battery-guard/test-notify",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Send a test notification across enabled Battery Guard channels without changing persisted state."
+    },
+    {
+      "operation_id": "simulate_battery_guard",
+      "method": "POST",
+      "path": "/api/system/battery-guard/simulate",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Simulate the 3-tier Battery Guard at a synthetic battery percentage with dry_run defaulting to true."
+    },
+    {
+      "operation_id": "resume_from_battery_guard",
+      "method": "POST",
+      "path": "/api/system/battery-guard/resume",
+      "service": "sys-monitor",
+      "access": "write",
+      "description": "Clear manual_start_required and reset the Battery Guard action to normal."
     },
     {
       "operation_id": "set_screen_timeout",

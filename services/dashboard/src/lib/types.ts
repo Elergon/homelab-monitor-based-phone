@@ -28,7 +28,7 @@ export interface DashboardPrefs {
   auto_dim_enabled: boolean;
   auto_dim_level: number;
   sleep_layout_compact: boolean;
-  theme: 'obsidian' | 'black';
+  theme: 'burrow' | 'oled-void' | 'skylight-dusk' | 'obsidian' | 'black';
 }
 
 export interface ToolDefinition {
@@ -85,6 +85,91 @@ export interface StorageInfo {
   percent: number;
 }
 
+export interface BatteryGuardSummary {
+  enabled: boolean;
+  tier?: string;
+  current_tier: 'normal' | 'tier1_shed' | 'tier2_stop_all' | 'tier3_shutdown' | string;
+  manual_start_required: boolean;
+  action: string;
+  last_battery_percent: number | null;
+  last_plugged: string | null;
+  last_transition_utc: string | null;
+  last_notified_tier: string | null;
+  poweroff_attempted: boolean;
+  poweroff_result: string | null;
+  recent_events: Record<string, unknown>[];
+  checked_at_utc?: string | null;
+}
+
+export interface BatteryGuardChannelState {
+  enabled: boolean;
+  configured: boolean;
+  masked_target: string;
+}
+
+export interface BatteryGuardStatus extends BatteryGuardSummary {
+  only_when_discharging: boolean;
+  tier1_shed_percent: number;
+  tier2_stop_all_percent: number;
+  tier3_shutdown_percent: number;
+  non_essential_services: string[];
+  attempt_device_poweroff: boolean;
+  channels: Record<string, BatteryGuardChannelState>;
+  config?: Record<string, unknown>;
+}
+
+export interface BatteryGuardChannelUpdate {
+  enabled?: boolean;
+  label?: string;
+  bot_token?: string;
+  chat_id?: string;
+  webhook_url?: string;
+  server_url?: string;
+  topic?: string;
+  token?: string;
+  url?: string;
+  auth_header?: string;
+}
+
+export interface BatteryGuardConfigUpdate {
+  enabled?: boolean;
+  only_when_discharging?: boolean;
+  tier1_shed_percent?: number;
+  tier2_stop_all_percent?: number;
+  tier3_shutdown_percent?: number;
+  non_essential_services?: string[];
+  attempt_device_poweroff?: boolean;
+  channels?: {
+    telegram?: BatteryGuardChannelUpdate;
+    discord?: BatteryGuardChannelUpdate;
+    ntfy?: BatteryGuardChannelUpdate;
+    webhook?: BatteryGuardChannelUpdate;
+    termux_local?: BatteryGuardChannelUpdate;
+  };
+}
+
+export interface BatteryGuardSimulateResponse {
+  enabled?: boolean;
+  tier: string;
+  current_tier?: string;
+  action: string;
+  manual_start_required: boolean;
+  dry_run: boolean;
+  transitioned: boolean;
+  would_notify: boolean;
+  would_poweroff: boolean;
+  poweroff_result: string | null;
+  notified?: boolean;
+}
+
+export interface BatteryGuardTestNotifyResponse {
+  sent: boolean;
+  message: string;
+  tier: string;
+  results: Record<string, { enabled: boolean; sent: boolean; detail: string }>;
+  channels: Record<string, BatteryGuardChannelState>;
+}
+
 export interface Telemetry {
   timestamp_utc: string;
   host_model: string;
@@ -93,6 +178,7 @@ export interface Telemetry {
   memory: MemoryInfo;
   storage: StorageInfo;
   uptime_seconds: number;
+  battery_guard?: BatteryGuardSummary | null;
 }
 
 export interface ThermalEventItem {
@@ -366,8 +452,10 @@ export interface CameraStreams {
   sub_webrtc_url: string;
   sub_mse_url: string;
   sub_mjpeg_url: string;
+  sub_mp4_url: string;
   main_webrtc_url: string;
   main_mse_url: string;
+  main_mp4_url: string;
   snapshot_url: string;
 }
 
@@ -406,8 +494,26 @@ export interface CameraStatus {
   last_good_snapshot_utc: string | null;
   last_good_snapshot_ago_seconds: number | null;
   last_timeline_status: string | null;
+  go2rtc_running: boolean;
   streams: CameraStreams;
   phase2_alerts_enabled: boolean;
+}
+
+export interface CameraDiagnostics {
+  camera_id: string;
+  adapter: string;
+  go2rtc_running: boolean;
+  go2rtc_streams: string[];
+  ports: {
+    dvrip: boolean;
+    rtsp: boolean;
+    onvif: boolean;
+    http: boolean;
+  };
+  auth_status: string;
+  auth_ret: number | null;
+  hint: string;
+  checked_at_utc: string;
 }
 
 export interface RecordingSegment {

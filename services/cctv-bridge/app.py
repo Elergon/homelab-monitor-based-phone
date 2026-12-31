@@ -179,8 +179,10 @@ class CameraStreamsResponse(BaseModel):
     sub_webrtc_url: str
     sub_mse_url: str
     sub_mjpeg_url: str
+    sub_mp4_url: str
     main_webrtc_url: str
     main_mse_url: str
+    main_mp4_url: str
     snapshot_url: str
 
 
@@ -219,8 +221,21 @@ class CameraStatusResponse(BaseModel):
     last_good_snapshot_utc: str | None = None
     last_good_snapshot_ago_seconds: float | None = None
     last_timeline_status: str | None = None
+    go2rtc_running: bool = False
     streams: CameraStreamsResponse
     phase2_alerts_enabled: bool
+
+
+class CameraDiagnosticsResponse(BaseModel):
+    camera_id: str
+    adapter: str
+    go2rtc_running: bool = False
+    go2rtc_streams: list[str] = Field(default_factory=list)
+    ports: dict[str, bool] = Field(default_factory=dict)
+    auth_status: str
+    auth_ret: int | None = None
+    hint: str
+    checked_at_utc: str
 
 
 class RecordingSegmentResponse(BaseModel):
@@ -488,7 +503,32 @@ def create_app(
             "phase2_alerts_enabled": bool(cfg.alerts_enabled),
         }
 
-    def _status(camera: CameraConfig, adapter: CameraAdapter, state: CameraReconnectState, now: float) -> dict[str, Any]:
+    async def _call_go2rtc_probe(probe: Any, timeout: float) -> Any:
+        try:
+            return await _maybe_await(probe(timeout=timeout))
+        except TypeError:
+            return await _maybe_await(probe())
+
+    async def _probe_go2rtc_running() -> bool:
+        probe = getattr(go2rtc, "probe_go2rtc", None)
+        if not callable(probe):
+            return False
+        try:
+            result = await _call_go2rtc_probe(probe, 0.25)
+            if isinstance(result, dict):
+                return bool(result.get("running", False))
+            return bool(getattr(result, "running", False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _status(
+        camera: CameraConfig,
+        adapter: CameraAdapter,
+        state: CameraReconnectState,
+        now: float,
+        *,
+        go2rtc_running: bool = False,
+    ) -> dict[str, Any]:
         last_seen = state.last_seen_utc_epoch
         last_checked = state.last_checked_utc_epoch
         last_good = _last_good_epoch(camera.id)
@@ -509,6 +549,7 @@ def create_app(
             "last_good_snapshot_utc": epoch_to_iso(last_good),
             "last_good_snapshot_ago_seconds": round(max(0.0, now - last_good), 1) if last_good is not None else None,
             "last_timeline_status": getattr(adapter, "last_timeline_status", None),
+            "go2rtc_running": bool(go2rtc_running),
             "streams": adapter.stream_urls().model_dump(),
             "phase2_alerts_enabled": bool(cfg.alerts_enabled),
         }
@@ -593,9 +634,67 @@ def create_app(
         ),
         tags=["cameras"],
     )
-    def get_camera_status(camera_id: str, request: Request) -> dict[str, Any]:
+    async def get_camera_status(camera_id: str, request: Request) -> dict[str, Any]:
         camera, adapter, state = _runtime(camera_id)
-        return _status(camera, adapter, state, float(clock()))
+        go2rtc_running = await _probe_go2rtc_running()
+        return _status(camera, adapter, state, float(clock()), go2rtc_running=go2rtc_running)
+
+    @app.get(
+        "/api/cameras/{camera_id}/diagnostics",
+        response_model=CameraDiagnosticsResponse,
+        operation_id="diagnose_camera",
+        summary="Diagnose camera port reachability, DVRIP auth, and go2rtc",
+        description=(
+            "Probes TCP reachability for DVRIP, RTSP, ONVIF, and HTTP ports concurrently, "
+            "attempts a sanitized Sofia DVRIP login where supported, and reports go2rtc "
+            "running state and configured stream names. Never returns credentials."
+        ),
+        tags=["cameras"],
+    )
+    async def diagnose_camera(camera_id: str, request: Request) -> dict[str, Any]:
+        camera, adapter, _state = _runtime(camera_id)
+        now = float(clock())
+        diagnose_fn = getattr(adapter, "diagnose", None)
+        if callable(diagnose_fn):
+            try:
+                diag = await _maybe_await(diagnose_fn())
+            except Exception:  # noqa: BLE001
+                diag = {}
+        else:
+            diag = {}
+        if not isinstance(diag, dict):
+            diag = {}
+        probe = getattr(go2rtc, "probe_go2rtc", None)
+        go2rtc_probe: dict[str, Any] = {"running": False, "streams": [], "error": None}
+        if callable(probe):
+            try:
+                raw_probe = await _call_go2rtc_probe(probe, 0.5)
+                if isinstance(raw_probe, dict):
+                    go2rtc_probe = raw_probe
+            except Exception:  # noqa: BLE001
+                pass
+        raw_ports = diag.get("ports")
+        ports = raw_ports if isinstance(raw_ports, dict) else {}
+        normalized_ports = {
+            "dvrip": bool(ports.get("dvrip", False)),
+            "rtsp": bool(ports.get("rtsp", False)),
+            "onvif": bool(ports.get("onvif", False)),
+            "http": bool(ports.get("http", False)),
+        }
+        raw_streams = go2rtc_probe.get("streams")
+        streams = [str(item) for item in raw_streams] if isinstance(raw_streams, list) else []
+        auth_ret = diag.get("auth_ret")
+        return {
+            "camera_id": camera.id,
+            "adapter": adapter.adapter_name,
+            "go2rtc_running": bool(go2rtc_probe.get("running", False)),
+            "go2rtc_streams": streams,
+            "ports": normalized_ports,
+            "auth_status": str(diag.get("auth_status") or "unreachable"),
+            "auth_ret": int(auth_ret) if isinstance(auth_ret, int) else None,
+            "hint": str(diag.get("hint") or "Diagnostics completed."),
+            "checked_at_utc": utc_now_iso(now),
+        }
 
     @app.get(
         "/api/cameras/{camera_id}/snapshot",
@@ -702,7 +801,8 @@ def create_app(
             _mark_online(camera_id, state, now)
         else:
             _record_failure(camera_id, state, now, "reconnect_failed")
-        return _status(camera, adapter, state, now)
+        go2rtc_running = await _probe_go2rtc_running()
+        return _status(camera, adapter, state, now, go2rtc_running=go2rtc_running)
 
     @app.get(
         "/api/cameras/{camera_id}/recordings",
