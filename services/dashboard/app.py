@@ -236,7 +236,9 @@ class DashboardPrefs(BaseModel):
     auto_dim_enabled: bool = False
     auto_dim_level: float = Field(default=0.72, ge=0.1, le=1.0)
     sleep_layout_compact: bool = True
-    theme: Literal["burrow", "oled-void", "skylight-dusk", "obsidian", "black"] = "burrow"
+    theme: Literal[
+        "burrow", "oled-void", "burrow-parchment", "skylight-dusk", "obsidian", "black"
+    ] = "burrow"
 
 
 class DashboardPrefsUpdate(BaseModel):
@@ -245,7 +247,9 @@ class DashboardPrefsUpdate(BaseModel):
     auto_dim_enabled: bool | None = None
     auto_dim_level: float | None = Field(default=None, ge=0.1, le=1.0)
     sleep_layout_compact: bool | None = None
-    theme: Literal["burrow", "oled-void", "skylight-dusk", "obsidian", "black"] | None = None
+    theme: Literal[
+        "burrow", "oled-void", "burrow-parchment", "skylight-dusk", "obsidian", "black"
+    ] | None = None
 
 
 class ToolAuthPolicy(BaseModel):

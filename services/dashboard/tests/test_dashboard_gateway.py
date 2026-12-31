@@ -233,6 +233,17 @@ def test_prefs_defaults_atomic_persistence_and_validation(tmp_path):
 # Aggregated health probe
 # ---------------------------------------------------------------------------
 
+def test_burrow_parchment_theme_is_accepted_and_persisted(tmp_path):
+    client, _app = make_client(tmp_path)
+    response = client.put("/api/prefs", json={"theme": "burrow-parchment"}, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["theme"] == "burrow-parchment"
+    assert client.get("/api/prefs").json()["theme"] == "burrow-parchment"
+    # All three Burrow themes + legacy aliases remain accepted.
+    for theme in ("burrow", "oled-void", "skylight-dusk", "obsidian", "black"):
+        assert client.put("/api/prefs", json={"theme": theme}, headers=AUTH).status_code == 200
+
+
 def test_aggregated_health_probes_all_six_services_concurrently(tmp_path):
     probed: list[str] = []
 

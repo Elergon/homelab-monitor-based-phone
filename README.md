@@ -6,6 +6,29 @@ A local-first, 24/7 single-phone homelab command center built to run natively in
 
 ---
 
+## Live Hardware Showcase (Samsung Galaxy A51 · `SM-A515F`)
+
+Captured directly from the running **Samsung Galaxy A51** (`2400×1080` AMOLED landscape fullscreen in Termux, zero PC tethered) showcasing **THE BURROW** editorial OLED dashboard, live hardware-decoded HEVC CCTV via Android-native `go2rtc`, SD-card recording timeline, 3-tier phone-only Battery Guard, and live Cold-Start readiness checks:
+
+| **The Day — All 12 Apps & Services + Mini Live CCTV** | **CCTV — Live Hardware HEVC (`Stream fMP4`)** |
+| :---: | :---: |
+| ![The Burrow Home on Galaxy A51](./docs/screenshots/01-burrow-home-a51.png) | ![Live HEVC CCTV on Galaxy A51](./docs/screenshots/02-cctv-live-a51.png) |
+| **CCTV — On-Demand SD-Card Recording Timeline** | **3-Tier Phone-Only Battery Guard (`<65% / <=50% / <=40%`)** |
+| ![CCTV SD Recording Timeline on Galaxy A51](./docs/screenshots/03-cctv-sd-timeline-a51.png) | ![3-Tier Battery Guard on Galaxy A51](./docs/screenshots/08-battery-guard-a51.png) |
+| **Primary Host Telemetry (`SM-A515F` RAM/ROM/Temp)** | **3 OLED-Safe Burrow Themes** |
+| ![Primary Host Telemetry on Galaxy A51](./docs/screenshots/06-phone-telemetry-a51.png) | ![3 Burrow OLED Themes on Galaxy A51](./docs/screenshots/07-burrow-themes-a51.png) |
+| **Clock & Alarms (`Asia/Jakarta` Canonical UTC)** | **Cold-Start Guide (Live Auto-Check Readiness)** |
+| ![Clock and Alarms on Galaxy A51](./docs/screenshots/04-clock-alarms-a51.png) | ![Cold-Start Guide on Galaxy A51](./docs/screenshots/09-cold-start-guide-a51.png) |
+
+<details>
+<summary>More screenshots: Network & Service Registry</summary>
+
+![Network and Service Registry on Galaxy A51](./docs/screenshots/05-network-services-a51.png)
+
+</details>
+
+---
+
 ## Real Hardware Topology
 
 This project is designed around a real, daily-operated phone-first homelab:
@@ -55,9 +78,10 @@ homelab-monitor-based-phone/
 
 ## Key Capabilities
 
-- **Skylight / Burrow Obsidian-Dark Dashboard (`services/dashboard`)**: 100% offline-bundled React + Vite + Tailwind PWA with **Sleep Layout** (horizontal docked phone primary) + automatic portrait/desktop reflow, OLED burn-in pixel shift, HTTP-safe clipboard fallback, and 5 uncluttered full-screen pages (`Home`, `CCTV`, `Clock & Alarms`, `Services & Network`, `Phone & Settings`).
+- **THE BURROW Editorial OLED Dashboard (`services/dashboard`)**: 100% offline-bundled React + Vite + Tailwind PWA inspired by NetworkChuck's *The Burrow* wall display — featuring a top antique-gold serif header, 3-column home stage with circular **Apps & Services** medallions upfront + compact framed live CCTV preview, fixed 5-button double-gold-bordered command dock (`THE DAY`, `CCTV`, `CLOCK`, `NETWORK`, `THE PHONE`), 1-tap Fullscreen Dock Mode, 3 themes (`The Burrow · OLED Night`, `Pure OLED Void`, `The Burrow · Parchment`), OLED burn-in pixel shift, and an interactive `/guide` Cold-Start page.
 - **Hermes-Ready APIs (Bring Your Own Agent)**: Hermes itself is intentionally not auto-installed so you can learn and wire your own **Home Agent** cleanly. Every **Service** exposes strict OpenAPI 3.1 endpoints, unified at `/api/agent/openapi.json` and `/api/agent/tools` with an explicit read/scoped-write allowlist and Bearer-token write protection.
-- **Pluggable Local LAN CCTV Bridge (`services/cctv-bridge`)**: Pre-warms low-bitrate **Sub-Stream** via native ARM64 `go2rtc` (`~25–45 MB` RAM, zero transcoding) with fast weak-Wi-Fi reconnect and on-demand SD-card **Recording Timeline** (`python-dvr` / Xiongmai DVRIP reference adapter) without modifying any proprietary camera app.
+- **Pluggable Local LAN CCTV Bridge (`services/cctv-bridge`)**: Pre-warms low-bitrate **Sub-Stream** via Android-native ARM64 `go2rtc` (`~18 MB` RSS, zero transcoding, zero `SIGSYS` on Kernel 4.14) with WebRTC → hardware HEVC `Stream (fMP4)` → Live Snapshot fallback, Live Diagnostics, and on-demand SD-card **Recording Timeline** + MP4 remux (Xiongmai/iCSee DVRIP reference adapter) without modifying any proprietary camera app.
+- **3-Tier Phone-Only Battery Guard & Multi-Channel Alerts (`services/sys-monitor`)**: Protects the Galaxy A51 when unplugged (`<65%` sheds non-essential services, `<=50%` stops all services and locks manual restart, `<=40%` sends SOS and attempts phone power-off gracefully) without ever touching the Main PC or Media Laptop; Telegram/Discord/ntfy/Webhook alert channels stay optional and disabled by default.
 - **Backend-Canonical Clock & Alarms (`services/clock-service`)**: Atomic SQLite WAL persistence with absolute UTC expiration timestamps so **Clock Alarm**s and **Timer**s survive process restarts and ring reliably via Termux audio + high-priority notifications even with the screen off.
 - **Non-Netlink Network Monitor (`services/net-monitor`)**: Complies with Android 11–13+ SELinux restrictions (never invokes `ip addr`, `ip neigh`, or `/proc/net/arp`), combining UDP route IP lookup, active **LAN Sweep**, **Connectivity Blackbox** ISP outage tracking, on-demand speedtest, Home Wi-Fi QR, and tucked-away Main PC **WoL**.
 - **Thermal Guard & Cache Watchdog (`services/sys-monitor`)**: Monitors Galaxy A51 battery temperature inside its hard case (`40°C` warn / `43°C` critical), enforces per-service **Cache Quota**s, and directly controls Android **Screen Timeout** + 1-tap `+10 min` **Keep Awake Window** via ADB `WRITE_SECURE_SETTINGS`.

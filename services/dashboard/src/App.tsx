@@ -57,7 +57,7 @@ export default function App() {
 
   useEffect(() => {
     const theme =
-      prefs.theme === 'obsidian'
+      prefs.theme === 'obsidian' || prefs.theme === 'skylight-dusk'
         ? 'burrow'
         : prefs.theme === 'black'
           ? 'oled-void'

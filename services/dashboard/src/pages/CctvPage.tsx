@@ -149,6 +149,7 @@ export function CctvPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const hasChosenTransportRef = useRef(false);
+  const initializedCameraRef = useRef<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const loadCameras = useCallback(async () => {
@@ -196,6 +197,7 @@ export function CctvPage() {
   useEffect(() => {
     if (!cameraId) return;
     hasChosenTransportRef.current = false;
+    initializedCameraRef.current = null;
     setTransport('auto');
     setFallbackNotice('');
     setDiagnostics(null);
@@ -236,12 +238,13 @@ export function CctvPage() {
       }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 4000);
+    const intervalMs = transport === 'snapshot' ? 2000 : 4000;
+    const timer = window.setInterval(() => void refresh(), intervalMs);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [cameraId]);
+  }, [cameraId, transport]);
 
   useEffect(() => {
     return () => {
@@ -260,19 +263,24 @@ export function CctvPage() {
     [cameras, cameraId]
   );
 
-  // Default transport: Auto (WebRTC) for live non-mock go2rtc cameras, Snapshot for mock/offline go2rtc.
+  // Initialize transport once per camera (after initial go2rtc_running check);
+  // periodic status polling must never overwrite an initialized or fallback transport.
   useEffect(() => {
-    if (!currentCamera || hasChosenTransportRef.current) return;
-    const isMock = currentCamera.adapter === 'mock';
-    const go2rtcReady = Boolean(status?.go2rtc_running);
-    if (isMock) {
-      setTransport('snapshot');
-    } else if (status && !go2rtcReady) {
-      setTransport('snapshot');
-    } else if (!status || go2rtcReady) {
-      setTransport('auto');
+    if (!currentCamera || !cameraId) return;
+    if (initializedCameraRef.current === cameraId) return;
+    if (hasChosenTransportRef.current) {
+      initializedCameraRef.current = cameraId;
+      return;
     }
-  }, [currentCamera, status]);
+    if (currentCamera.adapter === 'mock') {
+      setTransport('snapshot');
+      initializedCameraRef.current = cameraId;
+      return;
+    }
+    if (!status) return;
+    setTransport(status.go2rtc_running ? 'auto' : 'snapshot');
+    initializedCameraRef.current = cameraId;
+  }, [currentCamera, status, cameraId]);
 
   const streamName = cameraId ? `${cameraId}_${profile}` : '';
   const streamEncoded = encodeURIComponent(streamName);
@@ -329,14 +337,17 @@ export function CctvPage() {
         body: localSdp,
         cache: 'no-store',
       });
-      if (!response.ok) throw new Error(`webrtc_http_${response.status}`);
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        throw new Error(`webrtc_http_${response.status}${errText ? `: ${errText}` : ''}`);
+      }
       const answerSdp = await response.text();
       if (cancelled) throw new Error('cancelled');
       await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
       await waitForVideoFrame(videoRef, pc, 4500, () => cancelled);
     };
 
-    void run().catch(() => {
+    void run().catch((err: unknown) => {
       if (cancelled) return;
       if (pc) {
         try {
@@ -346,7 +357,15 @@ export function CctvPage() {
         }
       }
       if (pcRef.current === pc) pcRef.current = null;
-      setFallbackNotice('WebRTC failed or received no frames in 4.5s — automatically switched to Stream (fMP4).');
+      hasChosenTransportRef.current = true;
+      const errorText = err instanceof Error ? err.message : String(err);
+      if (/codec|h265|hevc|500/i.test(errorText)) {
+        setFallbackNotice(
+          'Camera stream uses HEVC (H.265) — switched automatically to Stream (fMP4) for hardware-accelerated playback.'
+        );
+      } else {
+        setFallbackNotice('WebRTC unavailable — automatically switched to Stream (fMP4).');
+      }
       setTransport('fmp4');
     });
 
@@ -470,7 +489,7 @@ export function CctvPage() {
       {error && <ErrorNote message={error} onRetry={() => void loadCameras()} />}
       {cameras.length > 1 && (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="text-xs text-muted">Camera Feed</span>
+          <span className="text-xs text-[var(--ink-on-canvas-muted)]">Camera Feed</span>
           {cameras.map((camera) => (
             <button
               key={camera.id}
@@ -490,13 +509,13 @@ export function CctvPage() {
         <>
           <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-3">
             <Card
-              className="xl:col-span-2"
+              className="burrow-cctv-main-card xl:col-span-2"
               title={currentCamera?.name ? `${currentCamera.name} Camera Feed` : 'Camera Feed'}
               subtitle={profile === 'sub' ? 'Sub-Stream · pre-warmed, zero transcoding' : 'Main Stream · on demand'}
               icon="camera"
               right={<Badge tone={stateBadgeTone}>{reconnectText}</Badge>}
             >
-              <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="mb-1.5 flex min-w-0 flex-wrap items-center justify-between gap-1.5">
                 <div className="inline-flex flex-wrap rounded-lg border border-line bg-tile p-0.5 text-[11px]">
                   {TRANSPORT_OPTIONS.map((option) => (
                     <button
@@ -542,17 +561,29 @@ export function CctvPage() {
               </div>
 
               {(showSnapshotExplanation || fallbackNotice) && (
-                <div className="mb-2 rounded-xl border border-amber/30 bg-amber/10 px-3 py-1.5 text-[11px] text-amber">
-                  {fallbackNotice ||
-                    (isMock
-                      ? 'Mock Camera Adapter is active — live go2rtc video is unavailable, showing Snapshot preview. Set CAMERA_ADAPTER=xiongmai_dvrip in .env to enable live video.'
-                      : 'go2rtc is not running on :1984 — showing Snapshot preview. Start go2rtc or run scripts/watchdog.sh.')}
+                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber/30 bg-amber/10 px-2.5 py-1 text-[10.5px] text-amber">
+                  <span className="min-w-0 flex-1">
+                    {fallbackNotice ||
+                      (isMock
+                        ? 'Mock Camera Adapter is active — live go2rtc video is unavailable, showing Snapshot preview. Set CAMERA_ADAPTER=xiongmai_dvrip in .env to enable live video.'
+                        : 'go2rtc is not running on :1984 — showing Snapshot preview. Start go2rtc or run scripts/watchdog.sh.')}
+                  </span>
+                  {fallbackNotice && (
+                    <button
+                      type="button"
+                      onClick={() => setFallbackNotice('')}
+                      aria-label="Dismiss notice"
+                      className="shrink-0 text-sm leading-none text-amber/80 hover:text-amber"
+                    >
+                      ×
+                    </button>
+                  )}
                 </div>
               )}
 
               <div
                 ref={panelRef}
-                className="relative aspect-video w-full overflow-hidden rounded-xl border border-line bg-black"
+                className="burrow-cctv-player-frame relative aspect-video w-full overflow-hidden rounded-xl border border-line bg-black"
               >
                 {transport === 'snapshot' ? (
                   <img
@@ -568,6 +599,7 @@ export function CctvPage() {
                     alt={`${currentCamera?.name || 'Camera'} ${profile} MJPEG stream`}
                     className="h-full w-full object-contain"
                     onError={() => {
+                      hasChosenTransportRef.current = true;
                       setFallbackNotice('MJPEG stream failed — automatically switched to Snapshot last-good-frame.');
                       setTransport('snapshot');
                     }}
@@ -579,13 +611,17 @@ export function CctvPage() {
                     autoPlay
                     playsInline
                     muted
+                    poster={snapshotImgSrc || undefined}
                     controls={transport === 'fmp4'}
                     src={transport === 'fmp4' ? streamMp4Url : undefined}
                     className="h-full w-full object-contain"
                     onError={() => {
+                      hasChosenTransportRef.current = true;
                       if (transport === 'fmp4') {
-                        setFallbackNotice('Stream (fMP4) playback failed — automatically switched to MJPEG.');
-                        setTransport('mjpeg');
+                        setFallbackNotice(
+                          'This browser cannot decode HEVC (H.265) in <video> — switched to Live Snapshot mode (2s refresh). Chrome on Galaxy A51 decodes fMP4 in hardware.'
+                        );
+                        setTransport('snapshot');
                       } else if (transport === 'auto') {
                         setFallbackNotice('WebRTC playback failed — automatically switched to Stream (fMP4).');
                         setTransport('fmp4');
@@ -596,7 +632,7 @@ export function CctvPage() {
                   </video>
                 )}
 
-                <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-2 rounded-full bg-black/70 px-2.5 py-1 text-[10px] font-semibold text-ink">
+                <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-2 rounded-full bg-black/70 px-2.5 py-1 text-[10px] font-semibold text-[var(--ink-on-canvas)]">
                   <span
                     className="h-1.5 w-1.5 rounded-full"
                     style={{
@@ -609,12 +645,12 @@ export function CctvPage() {
                     }}
                   />
                   <span className="max-w-[160px] truncate">{currentCamera?.name || 'Camera'}</span>
-                  <span className="text-muted">
+                  <span className="text-[var(--ink-on-canvas-muted)]">
                     {profile === 'sub' ? 'Sub-Stream' : 'Main Stream'} · {activeTransportLabel}
                   </span>
                 </div>
                 {transport === 'snapshot' && snapshotState !== 'online' && (
-                  <div className="pointer-events-none absolute bottom-2 left-2 max-w-[calc(100%-1rem)] rounded-xl border border-amber/30 bg-black/75 px-2.5 py-1 text-[11px] text-amber">
+                  <div className="pointer-events-none absolute bottom-2 left-2 max-w-[calc(100%-1rem)] rounded-xl border border-[var(--gold-soft)] bg-black/75 px-2.5 py-1 text-[11px] text-[var(--gold)]">
                     {snapshotState === 'reconnecting'
                       ? `Reconnecting… showing last-good Snapshot frame (${snapshotLastSeen}s ago)`
                       : 'Camera offline — showing last-good or placeholder frame'}

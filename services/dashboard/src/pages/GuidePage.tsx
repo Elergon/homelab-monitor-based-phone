@@ -206,7 +206,7 @@ export function GuidePage() {
     {
       id: 'fullscreen',
       title: '2. Install Fullscreen App (Remove Chrome Bars)',
-      subtitle: 'Frameless Skylight Sleep Layout for your docked phone',
+      subtitle: 'Frameless Burrow Layout for your docked phone',
       stripe: 'var(--cat-clock)',
       icon: 'home',
       body: (
@@ -219,12 +219,12 @@ export function GuidePage() {
               <span className="font-semibold text-ink">Install app</span>.
             </li>
             <li>Launch the Pocket Homelab icon from your Home Screen — no Chrome address bar.</li>
-            <li>Rotate the phone horizontally on its dock to open the landscape Skylight Sleep Layout.</li>
+            <li>Rotate the phone horizontally on its dock to open the landscape Burrow Dashboard.</li>
           </ol>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="teal">Skylight Burrow</Badge>
-            <Badge tone="muted">True OLED Void</Badge>
-            <Badge tone="muted">Skylight Warm Slate</Badge>
+            <Badge tone="teal">THE BURROW · OLED NIGHT</Badge>
+            <Badge tone="muted">PURE OLED VOID</Badge>
+            <Badge tone="muted">THE BURROW · PARCHMENT</Badge>
             <span className="text-[11px] text-faint">Switch themes in Settings → Theme &amp; OLED.</span>
           </div>
         </div>
@@ -406,7 +406,7 @@ export function GuidePage() {
             <section
               key={step.id}
               className="skylight-panel min-w-0 border-l-[3px]"
-              style={{ borderLeftColor: step.stripe }}
+              style={{ borderLeftColor: step.stripe, borderLeftWidth: 3 }}
             >
               <button
                 type="button"
